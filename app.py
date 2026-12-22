@@ -5,20 +5,20 @@ import io
 import json
 import os
 import re
-import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
 import fitz
-import pytesseract
-from flask import Flask, Response, flash, redirect, render_template, request, url_for
+from flask import Flask, Response, flash, redirect, render_template, request, url_for, session
 from PIL import Image
 from docx import Document
 from openpyxl import load_workbook
 from werkzeug.utils import secure_filename
+from werkzeug.security import generate_password_hash, check_password_hash
+from functools import wraps
+import app_aws
 
 ROOT = Path(__file__).resolve().parent
-DB_PATH = ROOT / "smartdocs.db"
 SCHEMAS = {
     "Invoice": ["Invoice number", "Invoice date", "Vendor", "Subtotal", "Tax", "Total", "Currency"],
     "Receipt": ["Merchant", "Receipt number", "Date", "Subtotal", "Tax", "Total", "Currency", "Payment method"],
@@ -37,31 +37,23 @@ FIELDS = SCHEMAS["Invoice"]
 LABELS = {name: name for names in SCHEMAS.values() for name in names}
 ALLOWED = {"pdf", "png", "jpg", "jpeg", "tif", "tiff", "bmp", "docx", "xlsx", "csv", "txt"}
 app = Flask(__name__)
-app.secret_key = os.environ.get("INVOICE_REVIEW_SECRET", "local-development-key-change-for-shared-use")
+app.secret_key = os.environ.get("SMARTDOCS_SECRET_KEY", "development-only-change-this-secret-before-hosting")
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024
 
 @app.template_filter("from_json")
 def from_json(value):
     return json.loads(value)
 
-if os.name == "nt":
-    tess = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
-    if tess.exists():
-        pytesseract.pytesseract.tesseract_cmd = str(tess)
-
-
-def db() -> sqlite3.Connection:
-    con = sqlite3.connect(DB_PATH)
-    con.row_factory = sqlite3.Row
-    con.execute("""CREATE TABLE IF NOT EXISTS invoices (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, filename TEXT NOT NULL, created_at TEXT NOT NULL,
-        source_text TEXT NOT NULL, fields_json TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Pending',
-        notes TEXT NOT NULL DEFAULT '', reviewed_at TEXT
-    )""")
-    columns = {r[1] for r in con.execute("PRAGMA table_info(invoices)")}
-    if "document_type" not in columns:
-        con.execute("ALTER TABLE invoices ADD COLUMN document_type TEXT NOT NULL DEFAULT 'Invoice'")
-    return con
+def login_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if "user_id" not in session:
+            flash("Please log in to continue.", "error")
+            return redirect(url_for("login"))
+        return view(*args, **kwargs)
+    return wrapped
 
 
 def extract(data: bytes, filename: str) -> tuple[str, str]:
@@ -73,9 +65,9 @@ def extract(data: bytes, filename: str) -> tuple[str, str]:
                 text = page.get_text().strip()
                 if not text:
                     pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
-                    text = pytesseract.image_to_string(Image.open(io.BytesIO(pix.tobytes("png")))).strip()
+                    text = app_aws.detect_document_text(pix.tobytes("png")).strip()
                 pages.append(text)
-        return "\n\n".join(pages), "PDF text with OCR fallback"
+        return "\n\n".join(pages), "PDF text with Amazon Textract OCR fallback"
     if suffix == ".docx":
         doc = Document(io.BytesIO(data))
         return "\n".join(p.text for p in doc.paragraphs if p.text.strip()), "Word document text"
@@ -88,7 +80,11 @@ def extract(data: bytes, filename: str) -> tuple[str, str]:
         return data.decode("utf-8-sig", errors="replace"), "CSV table"
     if suffix == ".txt":
         return data.decode("utf-8-sig", errors="replace"), "Text file"
-    return pytesseract.image_to_string(Image.open(io.BytesIO(data))).strip(), "Tesseract OCR"
+    with Image.open(io.BytesIO(data)) as image:
+        image = image.convert("RGB")
+        image_bytes = io.BytesIO()
+        image.save(image_bytes, format="PNG")
+    return app_aws.detect_document_text(image_bytes.getvalue()).strip(), "Amazon Textract OCR"
 
 
 def parse_fields(text: str, document_type: str = "Invoice") -> tuple[dict[str, str], dict[str, int]]:
@@ -123,58 +119,97 @@ def parse_fields(text: str, document_type: str = "Invoice") -> tuple[dict[str, s
             out["Sample records"] = "\n".join(lines[2:5]); confidence["Sample records"] = 65
         return out, confidence
     patterns = {
-        "invoice_number": (r"(?:invoice\s*(?:no\.?|number|#)|inv\s*#)\s*[:#-]?\s*([A-Z0-9][A-Z0-9/-]+)", 90),
-        "invoice_date": (r"(?:invoice\s*)?date\s*[:#-]?\s*([0-9]{1,4}[./-][0-9]{1,2}[./-][0-9]{1,4})", 85),
-        "subtotal": (r"subtotal\s*[:$ ]+\$?\s*([0-9,]+(?:\.\d{2})?)", 90),
-        "tax": (r"(?:tax|vat)\s*[:$ ]+\$?\s*([0-9,]+(?:\.\d{2})?)", 85),
-        "total": (r"(?<!sub)(?:invoice\s*)?total\s*[:$ ]+\$?\s*([0-9,]+(?:\.\d{2})?)", 90),
-        "currency": (r"\b(USD|EUR|GBP|CAD|AUD|JPY)\b|\$|€|£", 75),
+        "Invoice number": (r"^\s*(?:invoice\s*(?:no\.?|number|#)|inv\s*#)\s*[:#-]?\s*([A-Z0-9][A-Z0-9/-]*)", 90),
+        "Invoice date": (r"^\s*(?:invoice\s*)?date\s*[:#-]?\s*([0-9]{1,4}[./-][0-9]{1,2}[./-][0-9]{1,4})", 85),
+        "Subtotal": (r"^\s*subtotal\s*:\s*([$€£]?\s*[0-9,]+(?:\.\d{2})?)", 90),
+        "Tax": (r"^\s*(?:tax|vat)\s*:\s*([$€£]?\s*[0-9,]+(?:\.\d{2})?)", 85),
+        "Total": (r"^\s*(?:invoice\s+)?total\s*:\s*([$€£]?\s*[0-9,]+(?:\.\d{2})?)", 90),
+        "Currency": (r"^\s*currency\s*:\s*([A-Z]{3})|\b(USD|EUR|GBP|CAD|AUD|JPY)\b|\$|€|£", 75),
     }
     for key, (pattern, score) in patterns.items():
-        match = re.search(pattern, text, re.I)
+        match = re.search(pattern, text, re.I | re.M)
         if match:
-            value = next((group for group in match.groups() if group), match.group(0))
+            value = next((group for group in match.groups() if group), match.group(0)).strip()
             out[key] = {"$": "USD", "€": "EUR", "£": "GBP"}.get(value, value).upper()
             confidence[key] = score
     if lines:
-        out["vendor"] = lines[0][:120]
-        confidence["vendor"] = 45
+        out["Vendor"] = lines[0][:120]
+        confidence["Vendor"] = 45
     return out, confidence
 
 
 def checks(fields: dict[str, str]) -> list[str]:
-    issues = [f"Missing {LABELS[key].lower()}" for key in ("invoice_number", "invoice_date", "vendor", "total") if not fields.get(key, "").strip()]
+    issues = [f"Missing {key.lower()}" for key in ("Invoice number", "Invoice date", "Vendor", "Total") if not fields.get(key, "").strip()]
     nums = {}
-    for key in ("subtotal", "tax", "total"):
+    for key in ("Subtotal", "Tax", "Total"):
         try:
             nums[key] = float(fields.get(key, "").replace(",", ""))
         except ValueError:
             pass
-    if all(key in nums for key in ("subtotal", "tax", "total")) and abs(nums["subtotal"] + nums["tax"] - nums["total"]) > 0.02:
+    if all(key in nums for key in ("Subtotal", "Tax", "Total")) and abs(nums["Subtotal"] + nums["Tax"] - nums["Total"]) > 0.02:
         issues.append("Subtotal plus tax does not match total")
     return issues
 
 
-def rows(status="All", query=""):
-    with db() as con:
-        sql, args = "SELECT * FROM invoices", []
-        if status != "All":
-            sql += " WHERE status=?"; args.append(status)
-        records = con.execute(sql + " ORDER BY id DESC", args).fetchall()
+def rows(status="All", query="", user_id=None):
+    records = app_aws.list_tenant_documents(str(user_id))
+    if status != "All":
+        records = [r for r in records if r.get("review_status") == status]
     if query:
         q = query.lower()
-        records = [row for row in records if q in row["filename"].lower() or q in row["source_text"].lower() or q in row["fields_json"].lower()]
-    return records
+        records = [r for r in records if q in r.get("filename", "").lower() or q in r.get("source_text", "").lower() or q in json.dumps(r.get("extracted_fields", {})).lower()]
+    return [{**r, "status": r.get("review_status", "Pending"), "notes": r.get("reviewer_notes", ""), "fields_json": json.dumps(r.get("extracted_fields", {})), "id": r["document_key"]} for r in records]
+
+
+@app.route("/signup", methods=["GET", "POST"])
+def signup():
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()
+        email = request.form.get("email", "").strip().lower()
+        password = request.form.get("password", "")
+        if not name or not email or len(password) < 8:
+            flash("Enter your name and email. Password must be at least 8 characters.", "error")
+            return render_template("signup.html")
+        try:
+            user_id = app_aws.create_user(email, name, generate_password_hash(password))
+            session.clear(); session["user_id"] = user_id; session["user_name"] = name
+            return redirect(url_for("index"))
+        except ValueError as exc:
+            flash(str(exc), "error")
+        except RuntimeError as exc:
+            flash(str(exc), "error")
+    return render_template("signup.html")
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        email = request.form.get("email", "").strip().lower()
+        password = request.form.get("password", "")
+        user = app_aws.get_user_by_email(email)
+        if user and check_password_hash(user["password_hash"], password):
+            session.clear(); session["user_id"] = user["id"]; session["user_name"] = user["name"]
+            return redirect(url_for("index"))
+        flash("Email or password is incorrect.", "error")
+    return render_template("login.html")
+
+
+@app.post("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
 
 
 @app.get("/")
+@login_required
 def index():
-    with db() as con:
-        counts = {state: con.execute("SELECT COUNT(*) FROM invoices WHERE status=?", (state,)).fetchone()[0] for state in ("Pending", "Approved", "Rejected")}
-    return render_template("index.html", counts=counts, doc_types=DOC_TYPES)
+    current = rows(user_id=session["user_id"])
+    counts = {state: sum(1 for row in current if row["status"] == state) for state in ("Pending", "Approved", "Rejected")}
+    return render_template("index.html", counts=counts, doc_types=DOC_TYPES, user_name=session.get("user_name"))
 
 
 @app.post("/upload")
+@login_required
 def upload():
     file = request.files.get("document")
     if not file or not file.filename:
@@ -185,16 +220,19 @@ def upload():
     try:
         document_type = request.form.get("document_type", "General document")
         if document_type not in SCHEMAS: document_type = "General document"
-        text, method = extract(file.read(), filename)
+        file_bytes = file.read()
+        text, method = extract(file_bytes, filename)
         if not text:
             flash("No text was detected. Try a clearer scan.", "error"); return redirect(url_for("index"))
         suggested, confidence = parse_fields(text, document_type)
-        return render_template("review.html", filename=filename, source_text=text, fields=SCHEMAS[document_type], values=suggested, confidence=confidence, issues=checks(suggested) if document_type == "Invoice" else [], method=method, new_record=True, document_type=document_type)
+        s3_key = app_aws.upload_document(file_bytes, filename, str(session["user_id"]), file.mimetype or "application/octet-stream")
+        return render_template("review.html", filename=filename, source_text=text, fields=SCHEMAS[document_type], values=suggested, confidence=confidence, issues=checks(suggested) if document_type == "Invoice" else [], method=method, new_record=True, document_type=document_type, s3_key=s3_key)
     except Exception as exc:
         flash(f"Could not process document: {exc}", "error"); return redirect(url_for("index"))
 
 
 @app.post("/save")
+@login_required
 def save():
     values = {key: request.form.get("field_" + str(i), "").strip() for i, key in enumerate(json.loads(request.form.get("field_names", "[]")))}
     document_type = request.form.get("document_type", "General document")
@@ -202,45 +240,47 @@ def save():
     if status not in {"Pending", "Approved", "Rejected"}:
         status = "Pending"
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    with db() as con:
-        con.execute("INSERT INTO invoices(filename,created_at,source_text,fields_json,status,notes,reviewed_at,document_type) VALUES(?,?,?,?,?,?,?,?)",
-                    (request.form.get("filename", "document"), now, request.form.get("source_text", ""), json.dumps(values), status, request.form.get("notes", "").strip(), now if status != "Pending" else None, document_type))
+    app_aws.save_document_record(str(session["user_id"]), request.form.get("filename", "document"), document_type,
+        request.form.get("s3_key", ""), values, source_text=request.form.get("source_text", ""),
+        status=status, notes=request.form.get("notes", "").strip())
     flash(f"Invoice saved as {status.lower()}.", "success"); return redirect(url_for("queue"))
 
 
 @app.get("/queue")
+@login_required
 def queue():
     status = request.args.get("status", "All")
     if status not in {"All", "Pending", "Approved", "Rejected"}:
         status = "All"
-    return render_template("queue.html", records=rows(status, request.args.get("q", "")), status=status, query=request.args.get("q", ""), fields=FIELDS, labels=LABELS)
+    return render_template("queue.html", records=rows(status, request.args.get("q", ""),session["user_id"]), status=status, query=request.args.get("q", ""), fields=FIELDS, labels=LABELS)
 
 
-@app.get("/record/<int:record_id>")
+@app.get("/record/<path:record_id>")
+@login_required
 def record(record_id):
-    with db() as con:
-        item = con.execute("SELECT * FROM invoices WHERE id=?", (record_id,)).fetchone()
+    item = app_aws.get_document_record(str(session["user_id"]), record_id)
     if not item:
         flash("Record not found.", "error"); return redirect(url_for("queue"))
-    return render_template("review.html", filename=item["filename"], source_text=item["source_text"], fields=list(json.loads(item["fields_json"])),
-                           values=json.loads(item["fields_json"]), confidence={}, issues=[], method="Saved source text", new_record=False, item=item, document_type=item["document_type"])
+    values = item.get("extracted_fields", {})
+    return render_template("review.html", filename=item["filename"], source_text=item.get("source_text", ""), fields=list(values),
+                           values=values, confidence={}, issues=[], method="Saved source text", new_record=False, item=item, document_type=item["document_type"])
 
 
-@app.post("/record/<int:record_id>/update")
+@app.post("/record/<path:record_id>/update")
+@login_required
 def update(record_id):
     values = {key: request.form.get("field_" + str(i), "").strip() for i, key in enumerate(json.loads(request.form.get("field_names", "[]")))}
     status = request.form.get("status", "Pending")
     if status not in {"Pending", "Approved", "Rejected"}:
         status = "Pending"
-    reviewed = datetime.now(timezone.utc).isoformat(timespec="seconds") if status != "Pending" else None
-    with db() as con:
-        con.execute("UPDATE invoices SET fields_json=?,status=?,notes=?,reviewed_at=? WHERE id=?", (json.dumps(values), status, request.form.get("notes", "").strip(), reviewed, record_id))
+    app_aws.update_document_record(str(session["user_id"]), record_id, values, status, request.form.get("notes", "").strip())
     flash("Record updated.", "success"); return redirect(url_for("record", record_id=record_id))
 
 
 @app.get("/export/<kind>")
+@login_required
 def export(kind):
-    records = rows()
+    records = rows(user_id=session["user_id"])
     data = [{"id": row["id"], "filename": row["filename"], "document_type": row["document_type"], "created_at": row["created_at"], "status": row["status"], "notes": row["notes"], **json.loads(row["fields_json"])} for row in records]
     if kind == "json":
         return Response(json.dumps(data, indent=2), mimetype="application/json", headers={"Content-Disposition": "attachment; filename=invoice_records.json"})
@@ -257,4 +297,5 @@ def too_large(_error):
 
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=int(os.environ.get("PORT", "5000")), debug=False)
+
 
