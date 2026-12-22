@@ -182,7 +182,12 @@ def rows(status="All", query="", user_id=None):
 
 def view_record(r: dict) -> dict:
     """Add the template-facing names (id, status, notes, summary) to a stored record."""
-    fields = r.get("extracted_fields", {})
+    # DynamoDB does not preserve map key order, so restore the schema's field order.
+    stored = r.get("extracted_fields", {})
+    schema = SCHEMAS.get(r.get("document_type", ""), [])
+    fields = {key: stored[key] for key in schema if key in stored}
+    fields.update((key, value) for key, value in stored.items() if key not in fields)
+    r = {**r, "extracted_fields": fields}
     summary = next((f"{key}: {value}" for key, value in fields.items() if str(value).strip()), "")
     return {**r, "status": r.get("review_status", "Pending"), "notes": r.get("reviewer_notes", ""),
             "fields_json": json.dumps(fields), "id": r["document_key"], "summary": summary[:80]}
@@ -292,9 +297,10 @@ def record(record_id):
     item = app_aws.get_document_record(str(session["user_id"]), record_id)
     if not item:
         flash("Record not found.", "error"); return redirect(url_for("queue"))
-    values = item.get("extracted_fields", {})
+    item = view_record(item)
+    values = item["extracted_fields"]
     return render_template("review.html", filename=item["filename"], source_text=item.get("source_text", ""), fields=list(values),
-                           values=values, confidence={}, issues=[], method="Saved source text", new_record=False, item=view_record(item), document_type=item["document_type"])
+                           values=values, confidence={}, issues=[], method="Saved source text", new_record=False, item=item, document_type=item["document_type"])
 
 
 @app.post("/record/<path:record_id>/update")
