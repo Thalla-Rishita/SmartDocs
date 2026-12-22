@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import fitz
+import pytesseract
 from flask import Flask, Response, flash, redirect, render_template, request, url_for, session
 from PIL import Image
 from docx import Document
@@ -46,6 +47,28 @@ app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024
 def from_json(value):
     return json.loads(value)
 
+# Tesseract is found on PATH by default. TESSERACT_CMD overrides it; on Windows
+# the standard installer location is used when present.
+if os.environ.get("TESSERACT_CMD"):
+    pytesseract.pytesseract.tesseract_cmd = os.environ["TESSERACT_CMD"]
+elif os.name == "nt":
+    _tess = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
+    if _tess.exists():
+        pytesseract.pytesseract.tesseract_cmd = str(_tess)
+
+
+def ocr_image(image_bytes: bytes) -> str:
+    """Recognize text in one image or rendered page using local Tesseract OCR."""
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as image:
+            return pytesseract.image_to_string(image.convert("RGB")).strip()
+    except pytesseract.TesseractNotFoundError as exc:
+        raise RuntimeError(
+            "Tesseract OCR is not installed on the server. Install it "
+            "(Ubuntu: sudo apt install tesseract-ocr) or set TESSERACT_CMD to its path."
+        ) from exc
+
+
 def login_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
@@ -65,9 +88,9 @@ def extract(data: bytes, filename: str) -> tuple[str, str]:
                 text = page.get_text().strip()
                 if not text:
                     pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
-                    text = app_aws.detect_document_text(pix.tobytes("png")).strip()
+                    text = ocr_image(pix.tobytes("png"))
                 pages.append(text)
-        return "\n\n".join(pages), "PDF text with Amazon Textract OCR fallback"
+        return "\n\n".join(pages), "PDF text with Tesseract OCR fallback"
     if suffix == ".docx":
         doc = Document(io.BytesIO(data))
         return "\n".join(p.text for p in doc.paragraphs if p.text.strip()), "Word document text"
@@ -80,11 +103,7 @@ def extract(data: bytes, filename: str) -> tuple[str, str]:
         return data.decode("utf-8-sig", errors="replace"), "CSV table"
     if suffix == ".txt":
         return data.decode("utf-8-sig", errors="replace"), "Text file"
-    with Image.open(io.BytesIO(data)) as image:
-        image = image.convert("RGB")
-        image_bytes = io.BytesIO()
-        image.save(image_bytes, format="PNG")
-    return app_aws.detect_document_text(image_bytes.getvalue()).strip(), "Amazon Textract OCR"
+    return ocr_image(data), "Tesseract OCR"
 
 
 def parse_fields(text: str, document_type: str = "Invoice") -> tuple[dict[str, str], dict[str, int]]:
@@ -143,7 +162,7 @@ def checks(fields: dict[str, str]) -> list[str]:
     nums = {}
     for key in ("Subtotal", "Tax", "Total"):
         try:
-            nums[key] = float(fields.get(key, "").replace(",", ""))
+            nums[key] = float(re.sub(r"[^\d.\-]", "", fields.get(key, "")))
         except ValueError:
             pass
     if all(key in nums for key in ("Subtotal", "Tax", "Total")) and abs(nums["Subtotal"] + nums["Tax"] - nums["Total"]) > 0.02:
@@ -158,7 +177,20 @@ def rows(status="All", query="", user_id=None):
     if query:
         q = query.lower()
         records = [r for r in records if q in r.get("filename", "").lower() or q in r.get("source_text", "").lower() or q in json.dumps(r.get("extracted_fields", {})).lower()]
-    return [{**r, "status": r.get("review_status", "Pending"), "notes": r.get("reviewer_notes", ""), "fields_json": json.dumps(r.get("extracted_fields", {})), "id": r["document_key"]} for r in records]
+    return [view_record(r) for r in records]
+
+
+def view_record(r: dict) -> dict:
+    """Add the template-facing names (id, status, notes, summary) to a stored record."""
+    # DynamoDB does not preserve map key order, so restore the schema's field order.
+    stored = r.get("extracted_fields", {})
+    schema = SCHEMAS.get(r.get("document_type", ""), [])
+    fields = {key: stored[key] for key in schema if key in stored}
+    fields.update((key, value) for key, value in stored.items() if key not in fields)
+    r = {**r, "extracted_fields": fields}
+    summary = next((f"{key}: {value}" for key, value in fields.items() if str(value).strip()), "")
+    return {**r, "status": r.get("review_status", "Pending"), "notes": r.get("reviewer_notes", ""),
+            "fields_json": json.dumps(fields), "id": r["document_key"], "summary": summary[:80]}
 
 
 @app.route("/signup", methods=["GET", "POST"])
@@ -186,9 +218,13 @@ def login():
     if request.method == "POST":
         email = request.form.get("email", "").strip().lower()
         password = request.form.get("password", "")
-        user = app_aws.get_user_by_email(email)
+        try:
+            user = app_aws.get_user_by_email(email) if email else None
+        except RuntimeError as exc:
+            flash(str(exc), "error")
+            return render_template("login.html")
         if user and check_password_hash(user["password_hash"], password):
-            session.clear(); session["user_id"] = user["id"]; session["user_name"] = user["name"]
+            session.clear(); session["user_id"] = user["user_id"]; session["user_name"] = user["name"]
             return redirect(url_for("index"))
         flash("Email or password is incorrect.", "error")
     return render_template("login.html")
@@ -243,7 +279,7 @@ def save():
     app_aws.save_document_record(str(session["user_id"]), request.form.get("filename", "document"), document_type,
         request.form.get("s3_key", ""), values, source_text=request.form.get("source_text", ""),
         status=status, notes=request.form.get("notes", "").strip())
-    flash(f"Invoice saved as {status.lower()}.", "success"); return redirect(url_for("queue"))
+    flash(f"Review saved as {status.lower()}.", "success"); return redirect(url_for("queue"))
 
 
 @app.get("/queue")
@@ -261,7 +297,8 @@ def record(record_id):
     item = app_aws.get_document_record(str(session["user_id"]), record_id)
     if not item:
         flash("Record not found.", "error"); return redirect(url_for("queue"))
-    values = item.get("extracted_fields", {})
+    item = view_record(item)
+    values = item["extracted_fields"]
     return render_template("review.html", filename=item["filename"], source_text=item.get("source_text", ""), fields=list(values),
                            values=values, confidence={}, issues=[], method="Saved source text", new_record=False, item=item, document_type=item["document_type"])
 
@@ -283,10 +320,14 @@ def export(kind):
     records = rows(user_id=session["user_id"])
     data = [{"id": row["id"], "filename": row["filename"], "document_type": row["document_type"], "created_at": row["created_at"], "status": row["status"], "notes": row["notes"], **json.loads(row["fields_json"])} for row in records]
     if kind == "json":
-        return Response(json.dumps(data, indent=2), mimetype="application/json", headers={"Content-Disposition": "attachment; filename=invoice_records.json"})
+        return Response(json.dumps(data, indent=2), mimetype="application/json", headers={"Content-Disposition": "attachment; filename=smartdocs_records.json"})
     if kind == "csv":
-        output = io.StringIO(); writer = csv.DictWriter(output, fieldnames=list(data[0]) if data else ["id", "filename", "created_at", "status", "notes", *FIELDS]); writer.writeheader(); writer.writerows(data)
-        return Response(output.getvalue(), mimetype="text/csv", headers={"Content-Disposition": "attachment; filename=invoice_records.csv"})
+        # Records of different document types have different fields; use every column seen.
+        fieldnames = ["id", "filename", "document_type", "created_at", "status", "notes"]
+        for row in data:
+            fieldnames.extend(key for key in row if key not in fieldnames)
+        output = io.StringIO(); writer = csv.DictWriter(output, fieldnames=fieldnames, restval=""); writer.writeheader(); writer.writerows(data)
+        return Response(output.getvalue(), mimetype="text/csv", headers={"Content-Disposition": "attachment; filename=smartdocs_records.csv"})
     flash("Unknown export format.", "error"); return redirect(url_for("queue"))
 
 
@@ -295,7 +336,15 @@ def too_large(_error):
     flash("File is too large. Maximum upload size is 25 MB.", "error"); return redirect(url_for("index"))
 
 
+@app.errorhandler(RuntimeError)
+def service_error(error):
+    # Storage/OCR failures (wrong region, missing table or bucket, no credentials) land here.
+    app.logger.error("Service error: %s", error)
+    return render_template("error.html", message=str(error)), 503
+
+
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=int(os.environ.get("PORT", "5000")), debug=False)
+    # Local development only. On a server, run under gunicorn (see deploy/).
+    app.run(host=os.environ.get("SMARTDOCS_HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "5000")), debug=False)
 
 
