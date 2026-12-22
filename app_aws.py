@@ -22,11 +22,43 @@ from botocore.exceptions import BotoCoreError, ClientError
 AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
 S3_BUCKET = os.environ.get("SMARTDOCS_S3_BUCKET", "")
 DDB_TABLE = os.environ.get("SMARTDOCS_DDB_TABLE", "SmartDocsDocuments")
+DDB_USERS_TABLE = os.environ.get("SMARTDOCS_USERS_TABLE", "SmartDocsUsers")
 
 session = boto3.Session(region_name=AWS_REGION)
 s3 = session.client("s3")
 dynamodb = session.resource("dynamodb")
 documents_table = dynamodb.Table(DDB_TABLE)
+users_table = dynamodb.Table(DDB_USERS_TABLE)
+
+
+def create_user(email: str, name: str, password_hash: str) -> str:
+    """Create one account; email is the SmartDocsUsers partition key."""
+    if not email or not name or not password_hash:
+        raise ValueError("email, name, and password_hash are required.")
+    user_id = uuid.uuid4().hex
+    try:
+        users_table.put_item(
+            Item={"email": email.strip().lower(), "user_id": user_id, "name": name.strip(),
+                  "password_hash": password_hash,
+                  "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds")},
+            ConditionExpression="attribute_not_exists(email)",
+        )
+        return user_id
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            raise ValueError("An account with this email already exists.") from exc
+        raise RuntimeError(f"Could not create account in DynamoDB: {exc}") from exc
+    except BotoCoreError as exc:
+        raise RuntimeError(f"Could not create account in DynamoDB: {exc}") from exc
+
+
+def get_user_by_email(email: str) -> dict[str, Any] | None:
+    """Fetch a user by the SmartDocsUsers email partition key."""
+    try:
+        result = users_table.get_item(Key={"email": email.strip().lower()}, ConsistentRead=True)
+        return result.get("Item")
+    except (ClientError, BotoCoreError) as exc:
+        raise RuntimeError(f"Could not read account from DynamoDB: {exc}") from exc
 
 
 def health_check() -> dict[str, Any]:
@@ -59,7 +91,8 @@ def upload_document(file_bytes: bytes, filename: str, tenant_id: str, content_ty
 
 
 def save_document_record(tenant_id: str, filename: str, document_type: str, s3_key: str,
-                         extracted_fields: dict[str, str], status: str = "Pending", notes: str = "") -> str:
+                         extracted_fields: dict[str, str], source_text: str = "",
+                         status: str = "Pending", notes: str = "") -> str:
     """Save reviewed document metadata and fields to DynamoDB; return its document key."""
     if not isinstance(tenant_id, str) or not tenant_id.strip():
         raise ValueError("tenant_id is required.")
@@ -75,6 +108,7 @@ def save_document_record(tenant_id: str, filename: str, document_type: str, s3_k
         "s3_bucket": S3_BUCKET,
         "s3_key": s3_key,
         "extracted_fields": extracted_fields,
+        "source_text": source_text,
         "review_status": status,
         "reviewer_notes": notes,
         "created_at": created_at,
@@ -106,3 +140,24 @@ def list_tenant_documents(tenant_id: str, limit: int = 50) -> list[dict[str, Any
         return response.get("Items", [])
     except (ClientError, BotoCoreError) as exc:
         raise RuntimeError(f"Could not list tenant documents from DynamoDB: {exc}") from exc
+
+
+def update_document_record(tenant_id: str, document_key: str, extracted_fields: dict[str, str],
+                           status: str, notes: str = "") -> None:
+    """Update review fields only on a record owned by the supplied tenant."""
+    if status not in {"Pending", "Approved", "Rejected"}:
+        raise ValueError("status must be Pending, Approved, or Rejected.")
+    try:
+        documents_table.update_item(
+            Key={"tenant_id": tenant_id, "document_key": document_key},
+            UpdateExpression="SET extracted_fields=:fields, review_status=:status, reviewer_notes=:notes, reviewed_at=:reviewed",
+            ExpressionAttributeValues={
+                ":fields": extracted_fields,
+                ":status": status,
+                ":notes": notes,
+                ":reviewed": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            },
+            ConditionExpression="attribute_exists(tenant_id) AND attribute_exists(document_key)",
+        )
+    except (ClientError, BotoCoreError) as exc:
+        raise RuntimeError(f"Could not update document in DynamoDB: {exc}") from exc

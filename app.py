@@ -5,7 +5,6 @@ import io
 import json
 import os
 import re
-import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -18,9 +17,9 @@ from openpyxl import load_workbook
 from werkzeug.utils import secure_filename
 from werkzeug.security import generate_password_hash, check_password_hash
 from functools import wraps
+import app_aws
 
 ROOT = Path(__file__).resolve().parent
-DB_PATH = ROOT / "smartdocs.db"
 SCHEMAS = {
     "Invoice": ["Invoice number", "Invoice date", "Vendor", "Subtotal", "Tax", "Total", "Currency"],
     "Receipt": ["Merchant", "Receipt number", "Date", "Subtotal", "Tax", "Total", "Currency", "Payment method"],
@@ -52,23 +51,6 @@ if os.name == "nt":
     tess = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
     if tess.exists():
         pytesseract.pytesseract.tesseract_cmd = str(tess)
-
-
-def db() -> sqlite3.Connection:
-    con = sqlite3.connect(DB_PATH)
-    con.row_factory = sqlite3.Row
-    con.execute("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL, created_at TEXT NOT NULL)")
-    con.execute("""CREATE TABLE IF NOT EXISTS invoices (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, filename TEXT NOT NULL, created_at TEXT NOT NULL,
-        source_text TEXT NOT NULL, fields_json TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Pending',
-        notes TEXT NOT NULL DEFAULT '', reviewed_at TEXT
-    )""")
-    columns = {r[1] for r in con.execute("PRAGMA table_info(invoices)")}
-    if "document_type" not in columns:
-        con.execute("ALTER TABLE invoices ADD COLUMN document_type TEXT NOT NULL DEFAULT 'Invoice'")
-    if "user_id" not in columns:
-        con.execute("ALTER TABLE invoices ADD COLUMN user_id INTEGER")
-    return con
 
 
 def login_required(view):
@@ -173,15 +155,13 @@ def checks(fields: dict[str, str]) -> list[str]:
 
 
 def rows(status="All", query="", user_id=None):
-    with db() as con:
-        sql, args = "SELECT * FROM invoices WHERE user_id=?", [user_id]
-        if status != "All":
-            sql += " AND status=?"; args.append(status)
-        records = con.execute(sql + " ORDER BY id DESC", args).fetchall()
+    records = app_aws.list_tenant_documents(str(user_id))
+    if status != "All":
+        records = [r for r in records if r.get("review_status") == status]
     if query:
         q = query.lower()
-        records = [row for row in records if q in row["filename"].lower() or q in row["source_text"].lower() or q in row["fields_json"].lower()]
-    return records
+        records = [r for r in records if q in r.get("filename", "").lower() or q in r.get("source_text", "").lower() or q in json.dumps(r.get("extracted_fields", {})).lower()]
+    return [{**r, "status": r.get("review_status", "Pending"), "notes": r.get("reviewer_notes", ""), "fields_json": json.dumps(r.get("extracted_fields", {})), "id": r["document_key"]} for r in records]
 
 
 @app.route("/signup", methods=["GET", "POST"])
@@ -194,12 +174,13 @@ def signup():
             flash("Enter your name and email. Password must be at least 8 characters.", "error")
             return render_template("signup.html")
         try:
-            with db() as con:
-                cur = con.execute("INSERT INTO users(name,email,password_hash,created_at) VALUES(?,?,?,?)", (name,email,generate_password_hash(password),datetime.now(timezone.utc).isoformat(timespec="seconds")))
-                session.clear(); session["user_id"] = cur.lastrowid; session["user_name"] = name
+            user_id = app_aws.create_user(email, name, generate_password_hash(password))
+            session.clear(); session["user_id"] = user_id; session["user_name"] = name
             return redirect(url_for("index"))
-        except sqlite3.IntegrityError:
-            flash("An account with this email already exists. Please log in.", "error")
+        except ValueError as exc:
+            flash(str(exc), "error")
+        except RuntimeError as exc:
+            flash(str(exc), "error")
     return render_template("signup.html")
 
 
@@ -208,8 +189,7 @@ def login():
     if request.method == "POST":
         email = request.form.get("email", "").strip().lower()
         password = request.form.get("password", "")
-        with db() as con:
-            user = con.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+        user = app_aws.get_user_by_email(email)
         if user and check_password_hash(user["password_hash"], password):
             session.clear(); session["user_id"] = user["id"]; session["user_name"] = user["name"]
             return redirect(url_for("index"))
@@ -226,8 +206,8 @@ def logout():
 @app.get("/")
 @login_required
 def index():
-    with db() as con:
-        counts = {state: con.execute("SELECT COUNT(*) FROM invoices WHERE status=? AND user_id=?", (state,session["user_id"])).fetchone()[0] for state in ("Pending", "Approved", "Rejected")}
+    current = rows(user_id=session["user_id"])
+    counts = {state: sum(1 for row in current if row["status"] == state) for state in ("Pending", "Approved", "Rejected")}
     return render_template("index.html", counts=counts, doc_types=DOC_TYPES, user_name=session.get("user_name"))
 
 
@@ -243,11 +223,13 @@ def upload():
     try:
         document_type = request.form.get("document_type", "General document")
         if document_type not in SCHEMAS: document_type = "General document"
-        text, method = extract(file.read(), filename)
+        file_bytes = file.read()
+        text, method = extract(file_bytes, filename)
         if not text:
             flash("No text was detected. Try a clearer scan.", "error"); return redirect(url_for("index"))
         suggested, confidence = parse_fields(text, document_type)
-        return render_template("review.html", filename=filename, source_text=text, fields=SCHEMAS[document_type], values=suggested, confidence=confidence, issues=checks(suggested) if document_type == "Invoice" else [], method=method, new_record=True, document_type=document_type)
+        s3_key = app_aws.upload_document(file_bytes, filename, str(session["user_id"]), file.mimetype or "application/octet-stream")
+        return render_template("review.html", filename=filename, source_text=text, fields=SCHEMAS[document_type], values=suggested, confidence=confidence, issues=checks(suggested) if document_type == "Invoice" else [], method=method, new_record=True, document_type=document_type, s3_key=s3_key)
     except Exception as exc:
         flash(f"Could not process document: {exc}", "error"); return redirect(url_for("index"))
 
@@ -261,9 +243,9 @@ def save():
     if status not in {"Pending", "Approved", "Rejected"}:
         status = "Pending"
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    with db() as con:
-        con.execute("INSERT INTO invoices(filename,created_at,source_text,fields_json,status,notes,reviewed_at,document_type,user_id) VALUES(?,?,?,?,?,?,?,?,?)",
-                    (request.form.get("filename", "document"), now, request.form.get("source_text", ""), json.dumps(values), status, request.form.get("notes", "").strip(), now if status != "Pending" else None, document_type,session["user_id"]))
+    app_aws.save_document_record(str(session["user_id"]), request.form.get("filename", "document"), document_type,
+        request.form.get("s3_key", ""), values, source_text=request.form.get("source_text", ""),
+        status=status, notes=request.form.get("notes", "").strip())
     flash(f"Invoice saved as {status.lower()}.", "success"); return redirect(url_for("queue"))
 
 
@@ -276,27 +258,25 @@ def queue():
     return render_template("queue.html", records=rows(status, request.args.get("q", ""),session["user_id"]), status=status, query=request.args.get("q", ""), fields=FIELDS, labels=LABELS)
 
 
-@app.get("/record/<int:record_id>")
+@app.get("/record/<path:record_id>")
 @login_required
 def record(record_id):
-    with db() as con:
-        item = con.execute("SELECT * FROM invoices WHERE id=? AND user_id=?", (record_id,session["user_id"])).fetchone()
+    item = app_aws.get_document_record(str(session["user_id"]), record_id)
     if not item:
         flash("Record not found.", "error"); return redirect(url_for("queue"))
-    return render_template("review.html", filename=item["filename"], source_text=item["source_text"], fields=list(json.loads(item["fields_json"])),
-                           values=json.loads(item["fields_json"]), confidence={}, issues=[], method="Saved source text", new_record=False, item=item, document_type=item["document_type"])
+    values = item.get("extracted_fields", {})
+    return render_template("review.html", filename=item["filename"], source_text=item.get("source_text", ""), fields=list(values),
+                           values=values, confidence={}, issues=[], method="Saved source text", new_record=False, item=item, document_type=item["document_type"])
 
 
-@app.post("/record/<int:record_id>/update")
+@app.post("/record/<path:record_id>/update")
 @login_required
 def update(record_id):
     values = {key: request.form.get("field_" + str(i), "").strip() for i, key in enumerate(json.loads(request.form.get("field_names", "[]")))}
     status = request.form.get("status", "Pending")
     if status not in {"Pending", "Approved", "Rejected"}:
         status = "Pending"
-    reviewed = datetime.now(timezone.utc).isoformat(timespec="seconds") if status != "Pending" else None
-    with db() as con:
-        con.execute("UPDATE invoices SET fields_json=?,status=?,notes=?,reviewed_at=? WHERE id=? AND user_id=?", (json.dumps(values), status, request.form.get("notes", "").strip(), reviewed, record_id,session["user_id"]))
+    app_aws.update_document_record(str(session["user_id"]), record_id, values, status, request.form.get("notes", "").strip())
     flash("Record updated.", "success"); return redirect(url_for("record", record_id=record_id))
 
 
@@ -320,4 +300,5 @@ def too_large(_error):
 
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=int(os.environ.get("PORT", "5000")), debug=False)
+
 

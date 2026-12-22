@@ -117,7 +117,7 @@ SmartDocs/
 ## Current scope and limitations
 
 - Field extraction uses lightweight, document-type-specific heuristics. It is not a trained machine-learning model, so reviewers should verify every suggestion.
-- The current database is local SQLite and is suitable for a local prototype. A multi-user or cloud deployment should use persistent managed storage and appropriate access controls.
+- User accounts and document review records use DynamoDB; uploaded source files use S3.
 - Spreadsheet uploads are read for review; SmartDocs does not connect to or modify an external employee database.
 - Signup and login are available, with document records scoped to the logged-in account. This prototype does not yet include organization/team roles or administrator controls.
 - OCR quality depends on scan clarity, orientation, and Tesseract language data.
@@ -134,7 +134,7 @@ See the repository's `LICENSE` file.
 
 `app_aws.py` contains helpers for private S3 document uploads and DynamoDB record storage. It uses boto3's default credential chain. On EC2, attach an instance profile IAM role; do not add access keys to source code.
 
-Configure `AWS_REGION`, `SMARTDOCS_S3_BUCKET`, and `SMARTDOCS_DDB_TABLE` as environment variables. The DynamoDB table is expected to use string partition key `tenant_id` and string sort key `document_key`. This module is a connectivity layer; the local Flask routes still use SQLite until explicitly wired to call these helpers.
+Configure `AWS_REGION`, `SMARTDOCS_S3_BUCKET`, and `SMARTDOCS_DDB_TABLE` as environment variables. Configure `AWS_REGION`, `SMARTDOCS_S3_BUCKET`, `SMARTDOCS_DDB_TABLE`, and `SMARTDOCS_USERS_TABLE`. Create `SmartDocsUsers` with String partition key `email`, and `SmartDocsDocuments` with String partition key `tenant_id` plus String sort key `document_key`. Flask signup/login and document routes use DynamoDB through this module; original uploaded files are stored in S3.
 
 ## Account login and signup
 
@@ -142,3 +142,4 @@ SmartDocs provides signup and login with salted password hashes. Document record
 
 
 The AWS helper currently expects an EC2 instance role that can call `s3:PutObject` on the SmartDocs bucket, `s3:HeadBucket` (or the bucket-level permission AWS requires for the connectivity check), and `dynamodb:DescribeTable`, `dynamodb:PutItem`, `dynamodb:GetItem`, and `dynamodb:Query` on the configured table. Scope permissions to the one bucket and table. Use the authenticated user's ID as the `tenant_id` when wiring the helper into Flask routes.
+
