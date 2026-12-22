@@ -302,3 +302,93 @@ def test_text_pdf_and_office_files_extract_without_ocr():
     result = process(out.getvalue(), "staff.xlsx")
     assert result["document_type"] == "Employee spreadsheet / database" and result["values"]["Row count"] == "1"
     assert result["values"]["Columns"] == "name | email"
+
+
+# ----------------------------------------------------------- smart extraction
+
+def test_line_items_with_quantity_and_unit_price_are_reconciled():
+    text = "Shop\nSteel brackets       40   25.00\nBolts M8 x 10        15.00\nSubtotal: 1,015.00\nTotal: 1,015.00"
+    items, problem = extraction.extract_line_items(text, {"Subtotal": "1,015.00", "Total": "1,015.00"})
+    # "40  25.00" only adds up if 25.00 is a unit price, so the amount becomes 1000.00
+    assert items == [{"description": "Steel brackets", "quantity": "40", "unit_price": "25.00", "amount": "1000.00"},
+                     {"description": "Bolts M8", "quantity": "10", "unit_price": "", "amount": "15.00"}] and problem is None
+
+
+def test_line_items_ignore_totals_payments_and_labelled_lines():
+    text = "CITY CAFE\nCappuccino 3.50\nCroissant 2.75\nSUBTOTAL 6.25\nTAX 0.50\nTOTAL 6.75\nCASH 10.00\nCHANGE DUE 3.25\nDeposit: 5.00"
+    items, problem = extraction.extract_line_items(text, {"Subtotal": "6.25", "Total": "6.75"})
+    assert [item["description"] for item in items] == ["Cappuccino", "Croissant"] and problem is None
+
+
+def test_line_items_report_a_mismatch_and_handle_no_items():
+    items, problem = extraction.extract_line_items("Shop\nWidget 5.00\nGadget 6.00\nTotal: 20.00", {"Total": "20.00"})
+    assert len(items) == 2 and "Line items add up to 11.00" in problem
+    assert extraction.extract_line_items("Shop\nTotal: 20.00", {"Total": "20.00"}) == ([], None)
+    assert extraction.extract_line_items("Shop\nWidget 5.00", {})[1] is None  # nothing to compare against
+
+
+def test_ocr_spacing_glitches_in_item_rows_are_repaired():
+    items, _ = extraction.extract_line_items("Shop\nCable rollx2 80.00\nTotal: 80.00", {"Total": "80.00"})
+    assert items[0]["description"] == "Cable roll" and items[0]["quantity"] == "2"
+
+
+TEMPLATE = {"name": "Insurance policy", "keywords": ["policy schedule"], "fields": [
+    {"name": "Policy number", "labels": ["Policy No"], "kind": "Number or ID", "required": True},
+    {"name": "Start date", "labels": ["Effective from"], "kind": "Date", "required": False},
+    {"name": "Premium", "labels": ["Annual premium"], "kind": "Amount", "required": False}]}
+POLICY = "POLICY SCHEDULE\nPolicy No: PL-88421\nEffective from: 2026-04-01\nAnnual premium: Rs. 12,500.00\n"
+
+
+def test_custom_template_extraction_checks_and_gate():
+    result = process(POLICY.encode(), "p.txt", templates=[TEMPLATE])
+    assert result["document_type"] == "Insurance policy" and result["type_detected"] is True
+    assert result["values"] == {"Policy number": "PL-88421", "Start date": "2026-04-01", "Premium": "Rs. 12,500.00"}
+    assert result["status"] == "Auto-accepted" and result["field_order"] == ["Policy number", "Start date", "Premium"]
+    missing = process(POLICY.replace("Policy No: PL-88421\n", "").encode(), "p.txt", "Insurance policy", templates=[TEMPLATE])
+    assert missing["status"] == "Needs review" and "Missing policy number" in missing["reasons"]
+    bad = run_checks("Insurance policy", {"Policy number": "1", "Start date": "31/02/2026", "Premium": "lots"}, template=TEMPLATE)
+    assert bad == ["Start date is not a recognisable date", "Premium is not a valid amount"]
+
+
+def test_templates_do_not_hijack_documents_without_their_keywords():
+    assert classify(INVOICE, templates=[TEMPLATE])[0] == "Invoice"
+    assert classify(POLICY, templates=[TEMPLATE])[0] == "Insurance policy"
+    assert process(INVOICE.encode(), "inv.txt", templates=[TEMPLATE])["document_type"] == "Invoice"
+
+
+def trusted(number, vendor="Northwind Traders Ltd", total="$1,180.00", status="Approved"):
+    return {"document_key": number, "document_type": "Invoice", "review_status": status, "filename": f"{number}.pdf",
+            "extracted_fields": {"Invoice number": number, "Vendor": vendor, "Total": total}}
+
+
+def test_vendor_memory_rules():
+    history = [trusted("A"), trusted("B"), trusted("C")]
+    values, confidence = parse_fields(INVOICE, "Invoice")
+    assert confidence["Vendor"] == 75
+    assert extraction.vendor_memory("Invoice", values, confidence, history) == (True, []) and confidence["Vendor"] == 88
+    assert extraction.vendor_memory("Invoice", {**values, "Vendor": "Stranger Ltd"}, {}, history) == (False, ["First document from this vendor (Stranger Ltd)"])
+    assert extraction.vendor_memory("Invoice", {**values, "Vendor": "Stranger Ltd"}, {}, history[:2]) == (False, [])  # too little history to judge
+    known, problems = extraction.vendor_memory("Invoice", {**values, "Total": "$9,000.00"}, {}, history)
+    assert known and problems == ["Total is much higher than usual for Northwind Traders Ltd (previous highest 1,180.00)"]
+    unreviewed = [trusted(n, status="Needs review") for n in "ABC"]
+    assert extraction.vendor_memory("Invoice", values, {}, unreviewed) == (False, [])  # only accepted documents count
+    assert extraction.vendor_memory("Receipt", {"Merchant": "New Cafe"}, {}, [{**h, "document_type": "Receipt"} for h in history]) == (False, [])
+
+
+@needs_tesseract
+def test_sideways_and_upside_down_scans_are_read():
+    upright = Image.open(io.BytesIO(png(["Seller: Orbit Electricals", "Invoice No: OE-5519", "Date: 2026-12-09", "Total: $378.00"])))
+    for angle in (90, 180, 270):
+        out = io.BytesIO(); upright.rotate(angle, expand=True, fillcolor="white").save(out, "PNG")
+        result = process(out.getvalue(), "scan.png")
+        assert result["values"]["Invoice number"] == "OE-5519" and result["values"]["Total"] == "$378.00", angle
+
+
+@needs_tesseract
+def test_blurred_scan_is_cleaned_up_before_reading():
+    from PIL import ImageFilter
+    sharp = Image.open(io.BytesIO(png(["Metro Fuel Station", "Receipt No: MF-90412", "Date: 2026-11-30", "Total: $43.20"], size=20)))
+    blurred = sharp.resize((int(sharp.width * 0.6), int(sharp.height * 0.6))).filter(ImageFilter.GaussianBlur(0.9))
+    out = io.BytesIO(); blurred.save(out, "PNG")
+    result = process(out.getvalue(), "blurry.png", "Receipt")
+    assert result["values"]["Receipt number"] == "MF-90412" and result["values"]["Total"] == "$43.20"

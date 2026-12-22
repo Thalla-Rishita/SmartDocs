@@ -26,3 +26,11 @@ def test_extraction_quality_on_labelled_samples():
     wrongly_accepted = [d["name"] for d in report["documents"] if d["status"] == "Auto-accepted" and d["wrong"]]
     assert wrongly_accepted == [], f"auto-accepted with wrong fields: {wrongly_accepted}"
     assert all(d["type_ok"] for d in report["documents"])
+    items = report["line_items"]
+    assert items["actual"] >= 8 and items["correct"] / items["predicted"] >= 0.6 and items["correct"] / items["actual"] >= 0.6
+
+
+def test_saved_summary_matches_the_sample_set():
+    saved = json.loads((evaluate.SAMPLES / "evaluation.json").read_text(encoding="utf-8"))
+    truth = json.loads((evaluate.SAMPLES / "ground_truth.json").read_text(encoding="utf-8"))
+    assert saved["samples"] == len(truth) and saved["wrongly_accepted"] == 0 and 0 <= saved["line_items"]["recall"] <= 100

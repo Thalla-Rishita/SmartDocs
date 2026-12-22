@@ -17,6 +17,7 @@ from typing import Any
 from urllib.parse import quote
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
@@ -27,7 +28,8 @@ DDB_USERS_TABLE = os.environ.get("SMARTDOCS_USERS_TABLE", "SmartDocsUsers")
 STATUSES = {"Needs review", "Auto-accepted", "Approved", "Rejected"}
 
 session = boto3.Session(region_name=AWS_REGION)
-s3 = session.client("s3")
+# SigV4 is required for download links in newer Regions such as ap-south-1.
+s3 = session.client("s3", config=Config(signature_version="s3v4"))
 dynamodb = session.resource("dynamodb")
 documents_table = dynamodb.Table(DDB_TABLE)
 users_table = dynamodb.Table(DDB_USERS_TABLE)
@@ -76,6 +78,21 @@ def set_login_failures(email: str, failures: int, locked_until: str) -> None:
         raise RuntimeError(f"Could not update account in DynamoDB: {exc}") from exc
 
 
+def update_user(email: str, attributes: dict[str, Any]) -> None:
+    """Set attributes (name, password_hash, review_threshold) on an existing account."""
+    names = {f"#a{i}": key for i, key in enumerate(attributes)}
+    values = {f":v{i}": value for i, value in enumerate(attributes.values())}
+    try:
+        users_table.update_item(
+            Key={"email": email.strip().lower()},
+            UpdateExpression="SET " + ", ".join(f"#a{i}=:v{i}" for i in range(len(attributes))),
+            ExpressionAttributeNames=names, ExpressionAttributeValues=values,
+            ConditionExpression="attribute_exists(email)",
+        )
+    except (ClientError, BotoCoreError) as exc:
+        raise RuntimeError(f"Could not update account in DynamoDB: {exc}") from exc
+
+
 def health_check() -> dict[str, Any]:
     """Check AWS configuration and service access without printing credentials."""
     if not S3_BUCKET:
@@ -115,6 +132,35 @@ def delete_document_object(s3_key: str) -> None:
         raise RuntimeError(f"Could not delete document from S3: {exc}") from exc
 
 
+def get_document_bytes(s3_key: str) -> bytes:
+    """Read an uploaded file back from the bucket (used to draw the review preview)."""
+    try:
+        return s3.get_object(Bucket=S3_BUCKET, Key=s3_key)["Body"].read()
+    except (ClientError, BotoCoreError) as exc:
+        raise RuntimeError(f"Could not read document from S3: {exc}") from exc
+
+
+def presigned_download_url(s3_key: str, filename: str, expires_in: int = 300) -> str:
+    """A link to the original file that stops working after a few minutes."""
+    safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in filename) or "document"
+    try:
+        return s3.generate_presigned_url(
+            "get_object",
+            Params={"Bucket": S3_BUCKET, "Key": s3_key, "ResponseContentDisposition": f'attachment; filename="{safe}"'},
+            ExpiresIn=expires_in,
+        )
+    except (ClientError, BotoCoreError) as exc:
+        raise RuntimeError(f"Could not create a download link: {exc}") from exc
+
+
+def delete_document_record(tenant_id: str, document_key: str) -> None:
+    """Delete one record owned by the supplied tenant."""
+    try:
+        documents_table.delete_item(Key={"tenant_id": tenant_id, "document_key": document_key})
+    except (ClientError, BotoCoreError) as exc:
+        raise RuntimeError(f"Could not delete document record from DynamoDB: {exc}") from exc
+
+
 def save_document_record(tenant_id: str, filename: str, document_type: str, s3_key: str,
                          extracted_fields: dict[str, str], source_text: str = "",
                          status: str = "Needs review", notes: str = "",
@@ -149,6 +195,21 @@ def save_document_record(tenant_id: str, filename: str, document_type: str, s3_k
         return document_key
     except (ClientError, BotoCoreError) as exc:
         raise RuntimeError(f"Could not save document record to DynamoDB: {exc}") from exc
+
+
+def replace_document_extraction(tenant_id: str, document_key: str, attributes: dict[str, Any]) -> None:
+    """Overwrite the extraction results of a record owned by the supplied tenant (used when re-extracting)."""
+    names = {f"#a{i}": key for i, key in enumerate(attributes)}
+    values = {f":v{i}": value for i, value in enumerate(attributes.values())}
+    try:
+        documents_table.update_item(
+            Key={"tenant_id": tenant_id, "document_key": document_key},
+            UpdateExpression="SET " + ", ".join(f"#a{i}=:v{i}" for i in range(len(attributes))),
+            ExpressionAttributeNames=names, ExpressionAttributeValues=values,
+            ConditionExpression="attribute_exists(tenant_id) AND attribute_exists(document_key)",
+        )
+    except (ClientError, BotoCoreError) as exc:
+        raise RuntimeError(f"Could not update document in DynamoDB: {exc}") from exc
 
 
 def get_document_record(tenant_id: str, document_key: str) -> dict[str, Any] | None:

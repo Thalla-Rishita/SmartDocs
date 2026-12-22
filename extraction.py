@@ -20,7 +20,7 @@ import pymupdf as fitz
 import pytesseract
 from docx import Document
 from openpyxl import load_workbook
-from PIL import Image
+from PIL import Image, ImageFilter, ImageOps
 
 SCHEMAS = {
     "Invoice": ["Invoice number", "Invoice date", "Vendor", "Subtotal", "Tax", "Total", "Currency"],
@@ -52,6 +52,11 @@ REQUIRED = {
 }
 # The field that identifies a document, used to spot the same document uploaded twice.
 KEY_FIELD = {"Invoice": "Invoice number", "Receipt": "Receipt number", "Purchase order": "PO number"}
+# Who the document is from, used to remember vendors across documents.
+VENDOR_FIELD = {"Invoice": "Vendor", "Receipt": "Merchant", "Purchase order": "Supplier"}
+LINE_ITEM_TYPES = {"Invoice", "Receipt", "Purchase order"}
+TRUSTED_STATUSES = {"Approved", "Auto-accepted"}
+TEMPLATE_KINDS = ["Text", "Date", "Amount", "Number or ID"]
 DATE_FIELDS = {"Invoice date", "Date", "Order date", "Delivery date", "Effective date", "End date", "Application date"}
 FUTURE_OK = {"Delivery date", "End date"}
 AMOUNT_FIELDS = {"Subtotal", "Tax", "Total", "Contract value"}
@@ -62,6 +67,8 @@ MAX_TEXT_BYTES = 300_000  # DynamoDB items are limited to 400 KB
 MAX_OCR_PAGES = 10  # scanned pages read per PDF; OCR takes a few seconds a page
 MAX_IMAGE_PIXELS = 40_000_000  # larger images would exhaust a small server's memory
 MAX_UNZIPPED_BYTES = 100 * 1024 * 1024
+OCR_RETRY_BELOW = 80   # below this confidence, retry on a cleaned-up copy of the image
+OCR_ROTATE_BELOW = 60  # below this, also try the image rotated
 
 ALLOWED = {"pdf", "png", "jpg", "jpeg", "tif", "tiff", "bmp", "docx", "xlsx", "csv", "txt"}
 IMAGE_SUFFIXES = {"png", "jpg", "jpeg", "tif", "tiff", "bmp"}
@@ -135,11 +142,40 @@ def validate_upload(data: bytes, filename: str) -> dict:
 
 # ---------------------------------------------------------------- extraction
 
+def _enhance(image: Image.Image) -> Image.Image:
+    """Clean up a poor scan: greyscale, stretch the contrast, enlarge and sharpen."""
+    grey = ImageOps.autocontrast(ImageOps.grayscale(image), cutoff=1)
+    if max(grey.size) < 3000:
+        grey = grey.resize((grey.width * 2, grey.height * 2), Image.LANCZOS)
+    return grey.filter(ImageFilter.UnsharpMask(radius=2, percent=160, threshold=3))
+
+
 def ocr_image(image_bytes: bytes) -> tuple[str, int]:
-    """Read one image with Tesseract; return its text and mean word confidence (0-100)."""
+    """Read one image with Tesseract; return its text and mean word confidence (0-100).
+
+    A confident first read is used as it is. A doubtful one is retried on a
+    cleaned-up copy, and a very poor one is also tried rotated by 90, 180 and
+    270 degrees, so sideways and upside-down scans are still read. The attempt
+    with the most confidently recognised words wins.
+    """
+    with Image.open(io.BytesIO(image_bytes)) as opened:
+        image = ImageOps.exif_transpose(opened).convert("RGB")
+    best = _ocr_once(image)
+    if best[1] < OCR_RETRY_BELOW or best[2] < 3:
+        attempts = [_enhance(image)]
+        if best[1] < OCR_ROTATE_BELOW or best[2] < 3:
+            attempts += [image.rotate(angle, expand=True, fillcolor="white") for angle in (90, 180, 270)]
+        for attempt in attempts:
+            result = _ocr_once(attempt)
+            if result[1] * result[2] > best[1] * best[2]:
+                best = result
+    return best[0], best[1]
+
+
+def _ocr_once(image: Image.Image) -> tuple[str, int, int]:
+    """One Tesseract pass: (text, mean word confidence, number of words)."""
     try:
-        with Image.open(io.BytesIO(image_bytes)) as image:
-            data = pytesseract.image_to_data(image.convert("RGB"), output_type=pytesseract.Output.DICT)
+        data = pytesseract.image_to_data(image, output_type=pytesseract.Output.DICT)
     except pytesseract.TesseractNotFoundError as exc:
         raise RuntimeError(
             "Tesseract OCR is not installed on the server. Install it "
@@ -161,7 +197,7 @@ def ocr_image(image_bytes: bytes) -> tuple[str, int]:
             out.append("")  # blank line between blocks/paragraphs
         out.append(" ".join(lines[key]))
         previous = key
-    return "\n".join(out).strip(), round(sum(scores) / len(scores)) if scores else 0
+    return "\n".join(out).strip(), round(sum(scores) / len(scores)) if scores else 0, len(scores)
 
 
 def extract(data: bytes, filename: str) -> tuple[str, str, int | None]:
@@ -201,6 +237,23 @@ def extract(data: bytes, filename: str) -> tuple[str, str, int | None]:
     return text, "Tesseract OCR", score
 
 
+def render_preview(data: bytes, file_type: str) -> bytes | None:
+    """A PNG picture of the document for the review screen (first page of a PDF, or the image itself)."""
+    if file_type == "pdf":
+        with fitz.open(stream=data, filetype="pdf") as pdf:
+            if pdf.needs_pass or pdf.page_count == 0:
+                return None
+            return pdf[0].get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False).tobytes("png")
+    if file_type in IMAGE_SUFFIXES:
+        with Image.open(io.BytesIO(data)) as image:
+            image = image.convert("RGB")
+            image.thumbnail((1400, 1800))
+            out = io.BytesIO()
+            image.save(out, "PNG")
+            return out.getvalue()
+    return None
+
+
 # ------------------------------------------------------------ classification
 
 _KEYWORDS = {
@@ -216,17 +269,23 @@ _KEYWORDS = {
 }
 
 
-def classify(text: str, filename: str = "") -> tuple[str, int]:
-    """Guess the document type from keywords; return (type, score). Low scores fall back to General document."""
+def classify(text: str, filename: str = "", templates: list[dict] | None = None) -> tuple[str, int]:
+    """Guess the document type from keywords; return (type, score). Low scores fall back to General document.
+
+    A user's custom templates take part too, through the keywords saved with them.
+    """
+    lowered = text.lower()
+    count = lambda word: min(3, len(re.findall(r"\b" + re.escape(word.lower()) + r"\b", lowered)))
+    custom = {t["name"]: sum(4 * count(word) for word in t.get("keywords", [])) for t in templates or []}
+    if custom and max(custom.values()) >= 4:
+        best = max(custom, key=custom.get)
+        return best, custom[best]
     suffix = Path(filename).suffix.lower()
     if suffix in {".xlsx", ".csv"}:
         return "Employee spreadsheet / database", 10
-    lowered = text.lower()
     scores = {}
     for doc_type, words in _KEYWORDS.items():
-        scores[doc_type] = sum(
-            weight * min(3, len(re.findall(r"\b" + re.escape(word) + r"\b", lowered))) for word, weight in words.items()
-        )
+        scores[doc_type] = sum(weight * count(word) for word, weight in words.items())
     best = max(scores, key=scores.get)
     return (best, scores[best]) if scores[best] >= 3 else ("General document", scores[best])
 
@@ -487,22 +546,111 @@ def _rules(document_type: str, text: str, lines: list[str]) -> dict[str, tuple[s
     return f
 
 
-def parse_fields(text: str, document_type: str = "Invoice", ocr_confidence: int | None = None) -> tuple[dict[str, str], dict[str, int]]:
+def find_template(document_type: str, templates: list[dict] | None) -> dict | None:
+    """The user's custom template with this name, if there is one."""
+    return next((t for t in templates or [] if t.get("name") == document_type), None)
+
+
+def fields_for(document_type: str, templates: list[dict] | None = None) -> list[str]:
+    template = find_template(document_type, templates)
+    if template:
+        return [field["name"] for field in template["fields"]]
+    return SCHEMAS.get(document_type, SCHEMAS["General document"])
+
+
+def _template_rules(template: dict, lines: list[str]) -> dict[str, tuple[str, int]]:
+    """Custom templates find each field by the labels the user listed for it."""
+    finders = {"Date": _label_date, "Amount": _label_amount, "Number or ID": _label_id}
+    found = {}
+    for field in template["fields"]:
+        labels = field.get("labels") or [field["name"]]
+        value = finders.get(field.get("kind"), _label_text)(lines, labels)
+        if value:
+            found[field["name"]] = (value, LABELLED)
+    return found
+
+
+def parse_fields(text: str, document_type: str = "Invoice", ocr_confidence: int | None = None,
+                 template: dict | None = None) -> tuple[dict[str, str], dict[str, int]]:
     """Suggest a value and a 0-100 confidence for every field of the document type.
 
     Confidence is the strength of the rule that found the value (labelled field,
     pattern, or position guess), scaled down when the text came from OCR that
     Tesseract itself was unsure about.
     """
-    document_type = document_type if document_type in SCHEMAS else "General document"
-    found = _rules(document_type, text, _lines(text))
+    lines = _lines(text)
+    if template:
+        fields, found = [field["name"] for field in template["fields"]], _template_rules(template, lines)
+    else:
+        document_type = document_type if document_type in SCHEMAS else "General document"
+        fields, found = SCHEMAS[document_type], _rules(document_type, text, lines)
     ocr_factor = 1.0 if ocr_confidence is None else 0.5 + 0.5 * max(0, min(100, ocr_confidence)) / 100
     values, confidence = {}, {}
-    for field in SCHEMAS[document_type]:
+    for field in fields:
         value, score = found.get(field, ("", 0))
         values[field] = value
         confidence[field] = round(score * ocr_factor) if value else 0
     return values, confidence
+
+
+# ---------------------------------------------------------------- line items
+
+_ITEM_MONEY = r"[$€£₹]?\s?\d[\d,]*\.\d{2}"
+_ITEM_LINE = re.compile(
+    rf"^(?P<desc>.*?[A-Za-z].*?)\s+(?:(?P<times>x\s*)?(?P<qty>\d+(?:\.\d+)?)\s*(?:x|@|pcs|units?)?\s+)?"
+    rf"(?:(?P<unit>{_ITEM_MONEY})\s+)?(?P<amount>{_ITEM_MONEY})\s*$", re.I)
+_NOT_AN_ITEM = re.compile(
+    r"\s*(sub\s*-?\s*total|total|grand total|net total|tax|vat|gst|cgst|sgst|igst|sales tax|amount|balance|cash|change|"
+    r"card|visa|mastercard|paid|payment|tender|discount|rounding|invoice|receipt|date|bill to|ship to|phone|tel)\b", re.I)
+_TOTALS_LINE = re.compile(r"\s*(sub\s*-?\s*total|total|grand total|amount due|balance due)\b", re.I)
+
+
+def extract_line_items(text: str, values: dict[str, str]) -> tuple[list[dict[str, str]], str | None]:
+    """Find the item rows of an invoice or receipt and check they add up.
+
+    Returns (items, problem). Each item has description, quantity, unit_price and
+    amount as text. `problem` is a sentence when the items do not add up to the
+    subtotal or total, otherwise None.
+    """
+    rows = []
+    for line in _lines(text):
+        if _TOTALS_LINE.match(line):
+            break  # everything after the totals is payment detail, not items
+        match = _ITEM_LINE.match(line)
+        if not match or _NOT_AN_ITEM.match(line) or ":" in match.group("desc"):
+            continue
+        amount = parse_amount(match.group("amount"))
+        unit = parse_amount(match.group("unit")) if match.group("unit") else None
+        quantity = float(match.group("qty")) if match.group("qty") else None
+        if amount is None:
+            continue
+        description = match.group("desc").strip(" .-")
+        glued = re.fullmatch(r"(.*[A-Za-z])\s?x\s?(\d+)", description)  # OCR often drops the spaces in "Cable roll x 2"
+        if glued and quantity is None:
+            description, quantity = glued.group(1).strip(), float(glued.group(2))
+        # "Steel brackets  40  25.00" does not say whether 25.00 is the unit price or the line total.
+        ambiguous = quantity is not None and unit is None and not match.group("times") and not glued
+        rows.append({"description": description[:120], "quantity": quantity, "unit": unit, "amount": amount, "ambiguous": ambiguous})
+    if not rows:
+        return [], None
+
+    targets = [t for t in (parse_amount(values.get(f, "")) for f in ("Subtotal", "Total") if values.get(f, "").strip()) if t]
+    matches = lambda total: any(abs(total - target) <= 0.02 for target in targets)
+    as_printed = sum(row["amount"] for row in rows)
+    # Where the last number could be a unit price, see whether reading it that way makes the sums work.
+    as_unit_price = sum(row["amount"] * row["quantity"] if row["ambiguous"] else row["amount"] for row in rows)
+    if targets and not matches(as_printed) and matches(as_unit_price):
+        for row in rows:
+            if row["ambiguous"]:
+                row["unit"], row["amount"] = row["amount"], row["amount"] * row["quantity"]
+        as_printed = as_unit_price
+    problem = None
+    if targets and not matches(as_printed):
+        problem = f"Line items add up to {as_printed:,.2f}, which matches neither the subtotal nor the total"
+    number = lambda value: "" if value is None else (f"{value:g}" if float(value).is_integer() else f"{value:.2f}")
+    items = [{"description": row["description"], "quantity": number(row["quantity"]),
+              "unit_price": "" if row["unit"] is None else f"{row['unit']:.2f}", "amount": f"{row['amount']:.2f}"} for row in rows]
+    return items[:60], problem
 
 
 # -------------------------------------------------------------------- checks
@@ -533,13 +681,24 @@ def parse_amount(value: str) -> float | None:
         return None
 
 
+def required_fields(document_type: str, template: dict | None = None) -> list[str]:
+    if template:
+        return [field["name"] for field in template["fields"] if field.get("required")]
+    return REQUIRED.get(document_type, [])
+
+
 def run_checks(document_type: str, values: dict[str, str], existing: list[dict] | None = None,
-               today: date | None = None, skip_key: str | None = None) -> list[str]:
+               today: date | None = None, skip_key: str | None = None, template: dict | None = None) -> list[str]:
     """Rule checks on extracted values. Returns human-readable problems (empty list = all passed)."""
     today = today or date.today()
-    issues = [f"Missing {field.lower()}" for field in REQUIRED.get(document_type, []) if not values.get(field, "").strip()]
+    issues = [f"Missing {field.lower()}" for field in required_fields(document_type, template) if not values.get(field, "").strip()]
+    if template:
+        date_fields = {field["name"] for field in template["fields"] if field.get("kind") == "Date"}
+        amount_fields = {field["name"] for field in template["fields"] if field.get("kind") == "Amount"}
+    else:
+        date_fields, amount_fields = DATE_FIELDS, AMOUNT_FIELDS
     dates: dict[str, date] = {}
-    for field in DATE_FIELDS & values.keys():
+    for field in date_fields & values.keys():
         raw = values[field].strip()
         if not raw:
             continue
@@ -548,7 +707,7 @@ def run_checks(document_type: str, values: dict[str, str], existing: list[dict] 
             issues.append(f"{field} is not a recognisable date")
         else:
             dates[field] = parsed
-            if field not in FUTURE_OK and parsed > today + timedelta(days=1):
+            if not template and field not in FUTURE_OK and parsed > today + timedelta(days=1):
                 issues.append(f"{field} is in the future")
             elif parsed.year < 1990:
                 issues.append(f"{field} looks too old")
@@ -556,7 +715,7 @@ def run_checks(document_type: str, values: dict[str, str], existing: list[dict] 
         if start in dates and end in dates and dates[end] < dates[start]:
             issues.append(f"{end} is before {start.lower()}")
     amounts: dict[str, float] = {}
-    for field in AMOUNT_FIELDS & values.keys():
+    for field in amount_fields & values.keys():
         raw = values[field].strip()
         if not raw:
             continue
@@ -567,6 +726,8 @@ def run_checks(document_type: str, values: dict[str, str], existing: list[dict] 
             amounts[field] = parsed
             if parsed < 0:
                 issues.append(f"{field} is negative")
+    if template:
+        return issues
     if {"Subtotal", "Tax", "Total"} <= amounts.keys() and abs(amounts["Subtotal"] + amounts["Tax"] - amounts["Total"]) > 0.02:
         issues.append("Subtotal plus tax does not match total")
     for field in ("Total", "Contract value"):
@@ -589,11 +750,45 @@ def run_checks(document_type: str, values: dict[str, str], existing: list[dict] 
     return issues
 
 
+def vendor_memory(document_type: str, values: dict[str, str], confidence: dict[str, int],
+                  existing: list[dict] | None, skip_key: str | None = None) -> tuple[bool, list[str]]:
+    """Use documents this account has already accepted to judge a new one.
+
+    A vendor seen on accepted documents is trusted more (its confidence is
+    raised). Once the account has some history, an invoice or purchase order
+    from a vendor never seen before is flagged, and so is a total far above
+    anything that vendor has billed before. Returns (vendor is known, problems).
+    """
+    field = VENDOR_FIELD.get(document_type)
+    vendor = values.get(field, "").strip() if field else ""
+    if not vendor:
+        return False, []
+    history: dict[str, list[float]] = {}
+    for record in existing or []:
+        if (record.get("document_key") == skip_key or record.get("document_type") != document_type
+                or record.get("review_status") not in TRUSTED_STATUSES):
+            continue
+        name = str(record.get("extracted_fields", {}).get(field, "")).strip().lower()
+        if name:
+            total = parse_amount(str(record.get("extracted_fields", {}).get("Total", "")))
+            history.setdefault(name, []).extend([total] if total else [])
+    problems = []
+    known = vendor.lower() in history
+    if known:
+        confidence[field] = max(confidence.get(field, 0), 88)
+        totals, total = history[vendor.lower()], parse_amount(values.get("Total", ""))
+        if len(totals) >= 3 and total and total > 3 * max(totals):
+            problems.append(f"Total is much higher than usual for {vendor} (previous highest {max(totals):,.2f})")
+    elif document_type in {"Invoice", "Purchase order"} and sum(len(v) or 1 for v in history.values()) >= 3:
+        problems.append(f"First document from this vendor ({vendor})")
+    return known, problems
+
+
 def decide(document_type: str, values: dict[str, str], confidence: dict[str, int], issues: list[str],
-           threshold: int | None = None) -> tuple[str, int, list[str]]:
+           threshold: int | None = None, template: dict | None = None) -> tuple[str, int, list[str]]:
     """The confidence gate. Returns (status, overall confidence, reasons a person should look)."""
     threshold = REVIEW_THRESHOLD if threshold is None else threshold
-    required = REQUIRED.get(document_type, [])
+    required = required_fields(document_type, template)
     scored = required or [field for field, value in values.items() if value.strip()]
     overall = round(sum(confidence.get(field, 0) for field in scored) / len(scored)) if scored else 0
     reasons = list(issues)
@@ -601,12 +796,13 @@ def decide(document_type: str, values: dict[str, str], confidence: dict[str, int
         if values.get(field, "").strip() and confidence.get(field, 0) < threshold:
             reasons.append(f"Low confidence on {field.lower()} ({confidence.get(field, 0)}%)")
     if not required:
-        # Free-form document types have no fields we can verify, so a person always confirms them.
+        # Without required fields there is nothing to verify, so a person always confirms.
         reasons.append("This document type is always reviewed by a person")
     return ("Needs review" if reasons else "Auto-accepted"), overall, reasons
 
 
-def process(data: bytes, filename: str, document_type: str = AUTO_DETECT, existing: list[dict] | None = None) -> dict:
+def process(data: bytes, filename: str, document_type: str = AUTO_DETECT, existing: list[dict] | None = None,
+            threshold: int | None = None, skip_key: str | None = None, templates: list[dict] | None = None) -> dict:
     """Full intake for one file: validate, extract, classify, parse, check, and gate."""
     meta = validate_upload(data, filename)
     text, method, ocr_confidence = extract(data, filename)
@@ -614,12 +810,21 @@ def process(data: bytes, filename: str, document_type: str = AUTO_DETECT, existi
         raise UploadError("No text was detected. Try a clearer scan.")
     if len(text.encode("utf-8")) > MAX_TEXT_BYTES:
         raise UploadError("This document has too much text to store (limit is about 300 KB of text). Split it and upload the parts.")
-    detected = document_type not in SCHEMAS
+    detected = document_type not in SCHEMAS and not find_template(document_type, templates)
     if detected:
-        document_type, _ = classify(text, filename)
-    values, confidence = parse_fields(text, document_type, ocr_confidence)
-    issues = run_checks(document_type, values, existing)
-    status, overall, reasons = decide(document_type, values, confidence, issues)
+        document_type, _ = classify(text, filename, templates)
+    template = find_template(document_type, templates)
+    values, confidence = parse_fields(text, document_type, ocr_confidence, template)
+    issues = run_checks(document_type, values, existing, skip_key=skip_key, template=template)
+    line_items: list[dict[str, str]] = []
+    if document_type in LINE_ITEM_TYPES and not template:
+        line_items, problem = extract_line_items(text, values)
+        if problem:
+            issues.append(problem)
+    vendor_known, vendor_problems = (False, []) if template else vendor_memory(document_type, values, confidence, existing, skip_key)
+    status, overall, reasons = decide(document_type, values, confidence, issues + vendor_problems, threshold, template)
     return {**meta, "document_type": document_type, "type_detected": detected, "source_text": text,
             "extraction_method": method, "ocr_confidence": ocr_confidence, "values": values,
-            "confidence": confidence, "overall_confidence": overall, "status": status, "reasons": reasons}
+            "confidence": confidence, "overall_confidence": overall, "status": status, "reasons": reasons,
+            "threshold": REVIEW_THRESHOLD if threshold is None else threshold, "line_items": line_items,
+            "vendor_known": vendor_known, "field_order": list(values)}

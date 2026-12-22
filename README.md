@@ -6,18 +6,35 @@ It runs on four AWS services: **EC2** (the app), **S3** (original files), **Dyna
 
 ## How it works
 
-1. **Upload.** The file's real content is checked against its extension, corrupt or oversized files are rejected, and a SHA-256 checksum and size are recorded.
-2. **Extract.** Text comes from the file itself where possible (PyMuPDF, python-docx, openpyxl). Scanned pages and images go through Tesseract OCR on the server.
-3. **Classify.** If you choose "Auto-detect", a keyword classifier picks the document type.
-4. **Parse.** Rules for each document type find the fields. Every field gets a confidence score: 90 for a labelled value (`Total: $19.87`), lower for pattern or position guesses, scaled down when Tesseract was unsure of the scan.
-5. **Check.** Required fields present, valid dates, no future dates, valid amounts, subtotal + tax = total, unusually large or zero totals, valid email, and a duplicate check against documents you already saved.
-6. **Gate.** If every check passes and every required field is at or above the threshold (70% by default), the document is **Auto-accepted**. Otherwise it is marked **Needs review** with the reasons listed.
-7. **Review.** A person corrects the fields and marks the document **Approved** or **Rejected**. Every decision, automatic or human, is kept in the record's history.
-8. **Export.** Search the queue and download everything as CSV or JSON.
+1. **Upload.** One file or a batch of up to ten. Each file's real content is checked against its extension, corrupt or oversized files are rejected, and a SHA-256 checksum and size are recorded.
+2. **Extract.** Text comes from the file itself where possible (PyMuPDF, python-docx, openpyxl). Scanned pages and images go through Tesseract OCR on the server. A doubtful read is retried on a cleaned-up copy of the image, and a very poor one is also tried rotated, so blurred, sideways and upside-down scans are still read.
+3. **Classify.** With "Auto-detect", a keyword classifier picks the document type, including your own custom templates.
+4. **Parse.** Rules for each document type find the fields. Every field gets a confidence score: 90 for a labelled value (`Total: $19.87`), lower for pattern or position guesses, scaled down when Tesseract was unsure of the scan. Invoices, receipts and purchase orders also have their **line items** read (description, quantity, unit price, amount).
+5. **Check.** Required fields present, valid dates, no future dates, valid amounts, subtotal + tax = total, line items add up to the subtotal or total, unusually large or zero totals, valid email, and a duplicate check against documents you already saved.
+6. **Remember.** Vendors on documents you have accepted are trusted more. Once an account has some history, an invoice from a vendor never seen before is held for review, and so is a total more than three times anything that vendor has billed before.
+7. **Gate.** If every check passes and every required field is at or above your threshold (70% by default), the document is **Auto-accepted**. Otherwise it is marked **Needs review** with the reasons listed.
+8. **Review.** A person corrects the fields and marks the document **Approved** or **Rejected**, one at a time or several at once. Every decision, automatic or human, is kept in the record's history.
+9. **Export.** Search the documents and download everything as CSV or JSON (JSON includes the line items).
+
+## The site
+
+| Screen | What it is for |
+| --- | --- |
+| Landing | Explains the product to visitors who are not logged in |
+| Overview | Totals; how the automatic review decided and why documents needed review; which fields reviewers correct most; spend by vendor and by month from accepted documents; extraction accuracy on the labelled samples; recent documents |
+| Documents | Drag-and-drop upload (single or batch), status tabs with counts, search, pagination, bulk approve and reject, CSV and JSON export |
+| Review workspace | The document beside its fields, confidence colours, click a field to find it in the text, line items, keyboard shortcuts (`A` approve, `R` reject, `S` save, `N` next), re-extract as another type, download or delete the original, full history |
+| Settings | Name, password, personal review threshold (50 to 95%), light or dark theme, data export, and custom templates |
+
+Pages work without JavaScript; scripts only add drag-and-drop, highlighting, shortcuts, select-all and the theme switch.
+
+## Custom templates
+
+In Settings you can define your own document type: give it a name, optional keywords for auto-detection, and up to eight fields. For each field you list the labels that appear before its value in the document (for example `Policy No, Policy number`), choose whether it is text, a date, an amount or a number, and say whether it is required. SmartDocs then extracts, checks and gates documents of that type like the built-in ones. Templates are private to the account that created them.
 
 ## Supported documents
 
-Invoice, receipt, purchase order, contract, resume / CV, application form, essay, letter, report, employee spreadsheet, and general document. Invoices, receipts, purchase orders and application forms have the most complete rules. Free-form types (essay, general document) are always sent to a person.
+Invoice, receipt, purchase order, contract, resume / CV, application form, essay, letter, report, employee spreadsheet, general document, and any custom template. Invoices, receipts, purchase orders and application forms have the most complete rules. Free-form types (essay, general document) are always sent to a person.
 
 | Format | How it is read |
 | --- | --- |
@@ -27,24 +44,25 @@ Invoice, receipt, purchase order, contract, resume / CV, application form, essay
 | XLSX | Sheet names and cell values |
 | CSV, TXT | Plain text |
 
-Uploads are limited to 25 MB and about 300 KB of extracted text.
+An upload is limited to 10 files and 25 MB in total, and each document to about 300 KB of extracted text.
 
 ## Extraction accuracy
 
-`samples/` holds 12 synthetic documents (4 invoices, 4 receipts, 4 application forms) as text files, a Word file, rendered scans and an image-only PDF, with the correct answers in `samples/ground_truth.json`. `python evaluate.py` compares every extracted field with the ground truth.
+`samples/` holds 13 synthetic documents (5 invoices, 4 receipts, 4 application forms) as text files, a Word file, rendered scans (one blurred, one sideways) and an image-only PDF, with the correct answers in `samples/ground_truth.json`. `python evaluate.py` compares every extracted field and line item with the ground truth; `--save` refreshes `samples/evaluation.json`, which the Overview page displays.
 
-| Document type | Precision | Recall |
+| Measure | Precision | Recall |
 | --- | --- | --- |
-| Invoice | 100.0% | 100.0% |
-| Receipt | 96.7% | 93.5% |
-| Application form | 100.0% | 100.0% |
-| **All fields** | **98.8%** | **97.6%** |
+| Invoice fields | 100.0% | 100.0% |
+| Receipt fields | 100.0% | 100.0% |
+| Application form fields | 100.0% | 100.0% |
+| **All fields** | **100.0%** | **100.0%** |
+| Line items (description and amount both correct) | 77.8% | 77.8% |
 
-- Document type detected correctly: 12 of 12.
-- Auto-accepted: 10 of 12, none of them with a wrong field.
-- Sent to review: 2 of 12. One is a deliberately degraded scan where OCR misread two fields; the gate caught it.
+- Document type detected correctly: 13 of 13.
+- Auto-accepted: 12 of 13, none of them with a wrong field. The 13th is a receipt whose date has no label, so the gate asks a person to confirm it.
+- The line-item misses are rows where OCR dropped the spaces in the description (`LEDpanel`, `A4x20`); the amounts were read correctly.
 
-These numbers describe this sample set only. The samples are synthetic and the rules were developed against them, so real documents with unfamiliar layouts will score lower. Regenerate the samples with `python samples/make_samples.py`.
+**Read these numbers with care.** The samples are synthetic and the rules were developed against them, so a perfect field score here shows the pipeline works end to end, not how it will do on documents it has never seen. Real documents with unfamiliar layouts will score lower, which is what the confidence gate and the review queue are for. Regenerate the samples with `python samples/make_samples.py`.
 
 ## Run locally
 
@@ -68,7 +86,7 @@ python app.py                      # http://127.0.0.1:5000/
 | `SMARTDOCS_DDB_TABLE` | Documents table | `SmartDocsDocuments` |
 | `SMARTDOCS_USERS_TABLE` | Users table | `SmartDocsUsers` |
 | `SMARTDOCS_SECRET_KEY` | Signs session cookies; set a long random value | development key |
-| `SMARTDOCS_REVIEW_THRESHOLD` | Confidence below which a field needs review | `70` |
+| `SMARTDOCS_REVIEW_THRESHOLD` | Default confidence below which a field needs review (each user can change theirs in Settings) | `70` |
 | `SMARTDOCS_COOKIE_SECURE` | Set to `1` when served over HTTPS | off |
 | `TESSERACT_CMD` | Path to the Tesseract binary | found on `PATH` |
 
@@ -106,9 +124,10 @@ The app runs under gunicorn at `http://<public-ip>:5000/`, survives logout and r
 
 - Accounts with salted password hashes; each account sees only its own documents.
 - CSRF token on every form; session cookies are HTTP-only and `SameSite=Lax`.
-- An account is locked for 15 minutes after 5 failed logins.
+- An account is locked for 15 minutes after 5 failed logins. Passwords can be changed in Settings.
+- Original files are downloaded through links that expire after 5 minutes; deleting a document removes its record and its file.
 - Storage details (S3 key, extracted text, field names) stay on the server and are never trusted from the browser.
-- Security headers: content security policy, no framing, no content-type sniffing.
+- Security headers: a content security policy with no inline scripts or styles, no framing, no content-type sniffing.
 - Uploads are validated by content, not just by extension.
 
 Not yet in place: HTTPS (needs a domain name), password reset, and team roles. Do not use real sensitive documents on a deployment served over plain HTTP.
@@ -118,13 +137,14 @@ Not yet in place: HTTPS (needs a domain name), password reset, and team roles. D
 ```text
 SmartDocs/
 ├── app.py              # Flask routes, sessions, CSRF, review workflow
-├── extraction.py       # validation, text extraction, classifier, field rules, checks, confidence gate
+├── extraction.py       # validation, OCR, classifier, field rules, line items, templates, checks, vendor memory, gate
 ├── app_aws.py          # S3 and DynamoDB access
 ├── evaluate.py         # field-level precision and recall on the samples
-├── samples/            # synthetic labelled documents and their generator
+├── samples/            # synthetic labelled documents, their generator and the saved evaluation summary
 ├── tests/              # pytest suite with in-memory AWS stand-ins
 ├── deploy/             # systemd unit and environment file example
-├── templates/, static/ # pages and styling
+├── templates/          # one template per page
+├── static/             # style.css (light and dark themes), app.js, theme.js
 └── requirements.txt, requirements-dev.txt
 ```
 
@@ -132,5 +152,8 @@ SmartDocs/
 
 - Field extraction is rule-based, not a trained model. Unusual layouts will produce missing or wrong fields, which is why the confidence gate exists.
 - OCR quality depends on scan clarity and orientation.
+- Line items are read from simple one-row-per-item layouts. Tables with wrapped descriptions or several numeric columns will be missed or misread.
 - The duplicate check compares only the document's own number (invoice, receipt or PO number) within one account.
+- Vendor memory matches vendor names exactly (ignoring case), so `ACME Ltd` and `ACME Limited` count as different vendors.
+- A batch is processed inside one web request; ten scanned files can take a minute or two.
 - Login lockout is per account, so someone who knows an email address can lock that account for 15 minutes by guessing.

@@ -49,9 +49,9 @@ class FakeUsers:
         item = self.items.get(Key["email"])
         return {"Item": dict(item)} if item else {}
 
-    def update_item(self, Key, UpdateExpression, ExpressionAttributeValues=None, **kwargs):
+    def update_item(self, Key, UpdateExpression, ExpressionAttributeValues=None, ExpressionAttributeNames=None, **kwargs):
         item = self.items[Key["email"]]
-        _apply_update(item, UpdateExpression, ExpressionAttributeValues or {})
+        _apply_update(item, UpdateExpression, ExpressionAttributeValues or {}, ExpressionAttributeNames or {})
 
 
 class FakeDocuments:
@@ -76,27 +76,26 @@ class FakeDocuments:
             page["LastEvaluatedKey"] = {"offset": start + 1}
         return page
 
-    def update_item(self, Key, UpdateExpression, ExpressionAttributeValues=None, ConditionExpression=None, **kwargs):
+    def update_item(self, Key, UpdateExpression, ExpressionAttributeValues=None, ConditionExpression=None,
+                    ExpressionAttributeNames=None, **kwargs):
         key = (Key["tenant_id"], Key["document_key"])
         if key not in self.items:
             raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "UpdateItem")
-        _apply_update(self.items[key], UpdateExpression, ExpressionAttributeValues or {})
+        _apply_update(self.items[key], UpdateExpression, ExpressionAttributeValues or {}, ExpressionAttributeNames or {})
 
     def delete_item(self, Key, **kwargs):
         self.items.pop((Key["tenant_id"], Key["document_key"]), None)
 
 
-def _apply_update(item, expression, values):
-    """Support the simple 'SET a=:a, b=:b' and 'list_append' forms the app uses."""
+def _apply_update(item, expression, values, names=None):
+    """Support the 'SET a=:a, #b=:b' form the app uses."""
     body = expression.split("SET", 1)[1]
     for assignment in body.split(","):
         if "=" not in assignment:
             continue
         name, placeholder = (part.strip() for part in assignment.split("=", 1))
-        if placeholder.startswith("list_append("):
-            new = values[placeholder.split(",")[-1].strip(" )")] if "," in placeholder else []
-            item[name] = list(item.get(name, [])) + _as_dynamodb(new)
-        elif placeholder in values:
+        name = (names or {}).get(name, name)
+        if placeholder in values:
             item[name] = _as_dynamodb(values[placeholder])
 
 

@@ -9,7 +9,13 @@
       "Tax": "180.00",
       "Total": "1180.00",
       "Currency": "USD"
-    }
+    },
+    "line_items": [
+      {
+        "description": "Steel brackets",
+        "amount": "1000.00"
+      }
+    ]
   },
   "invoice_02.txt": {
     "document_type": "Invoice",
@@ -21,7 +27,8 @@
       "Tax": "465.50",
       "Total": "2915.50",
       "Currency": "EUR"
-    }
+    },
+    "line_items": []
   },
   "invoice_03.png": {
     "document_type": "Invoice",
@@ -33,7 +40,8 @@
       "Tax": "2160.00",
       "Total": "14160.00",
       "Currency": "INR"
-    }
+    },
+    "line_items": []
   },
   "invoice_04.pdf": {
     "document_type": "Invoice",
@@ -45,7 +53,17 @@
       "Tax": "16.00",
       "Total": "216.00",
       "Currency": "USD"
-    }
+    },
+    "line_items": [
+      {
+        "description": "Paper A4",
+        "amount": "90.00"
+      },
+      {
+        "description": "Toner",
+        "amount": "110.00"
+      }
+    ]
   },
   "receipt_01.txt": {
     "document_type": "Receipt",
@@ -58,7 +76,8 @@
       "Total": "19.87",
       "Currency": "USD",
       "Payment method": "Visa"
-    }
+    },
+    "line_items": []
   },
   "receipt_02.txt": {
     "document_type": "Receipt",
@@ -71,7 +90,17 @@
       "Total": "6.75",
       "Currency": "",
       "Payment method": "Cash"
-    }
+    },
+    "line_items": [
+      {
+        "description": "Cappuccino",
+        "amount": "3.50"
+      },
+      {
+        "description": "Croissant",
+        "amount": "2.75"
+      }
+    ]
   },
   "receipt_03.png": {
     "document_type": "Receipt",
@@ -84,7 +113,17 @@
       "Total": "13.25",
       "Currency": "USD",
       "Payment method": "Mastercard"
-    }
+    },
+    "line_items": [
+      {
+        "description": "Vitamin C",
+        "amount": "8.00"
+      },
+      {
+        "description": "Bandages",
+        "amount": "4.50"
+      }
+    ]
   },
   "receipt_04.png": {
     "document_type": "Receipt",
@@ -97,7 +136,30 @@
       "Total": "43.20",
       "Currency": "USD",
       "Payment method": "Debit Card"
-    }
+    },
+    "line_items": []
+  },
+  "invoice_05.png": {
+    "document_type": "Invoice",
+    "fields": {
+      "Invoice number": "OE-5519",
+      "Invoice date": "2026-12-09",
+      "Vendor": "Orbit Electricals",
+      "Subtotal": "350.00",
+      "Tax": "28.00",
+      "Total": "378.00",
+      "Currency": "USD"
+    },
+    "line_items": [
+      {
+        "description": "LED panel",
+        "amount": "270.00"
+      },
+      {
+        "description": "Cable roll",
+        "amount": "80.00"
+      }
+    ]
   },
   "form_01.txt": {
     "document_type": "Application form",
@@ -108,7 +170,8 @@
       "Application date": "2026-11-18",
       "Role or program": "Data Analyst",
       "Qualifications": "B.Sc. Statistics"
-    }
+    },
+    "line_items": []
   },
   "form_02.txt": {
     "document_type": "Application form",
@@ -119,7 +182,8 @@
       "Application date": "9 October 2026",
       "Role or program": "M.Sc. Environmental Engineering",
       "Qualifications": "B.Eng. Civil Engineering, 2024"
-    }
+    },
+    "line_items": []
   },
   "form_03.png": {
     "document_type": "Application form",
@@ -130,7 +194,8 @@
       "Application date": "2026-12-05",
       "Role or program": "Weekend Tutor",
       "Qualifications": "B.Ed. English"
-    }
+    },
+    "line_items": []
   },
   "form_04.docx": {
     "document_type": "Application form",
@@ -141,6 +206,7 @@
       "Application date": "01/12/2026",
       "Role or program": "Library Membership",
       "Qualifications": "M.A. History"
-    }
+    },
+    "line_items": []
   }
 }

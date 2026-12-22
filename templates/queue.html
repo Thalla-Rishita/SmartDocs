@@ -1,1 +1,106 @@
-{% extends 'base.html' %}{% block title %}Review queue{% endblock %}{% block content %}<div class="pagehead"><p class="eyebrow">DOCUMENT WORKSPACE</p><h1>Review queue</h1><p>Documents the automatic checks could not accept are marked “Needs review”. Search, decide, and export.</p></div><section class="card"><form class="filters" method="get"><input name="q" placeholder="Search records…" value="{{ query }}"><select name="status">{% for state in statuses %}<option {{ 'selected' if status==state else '' }}>{{ state }}</option>{% endfor %}</select><button class="secondary">Filter</button></form><div class="exports"><a href="{{ url_for('export', kind='csv') }}">↓ CSV</a><a href="{{ url_for('export', kind='json') }}">↓ JSON</a></div>{% if records %}<div class="tablewrap"><table><thead><tr><th>Document</th><th>Type</th><th>First field</th><th>Confidence</th><th>Saved</th><th>Status</th><th></th></tr></thead><tbody>{% for row in records %}<tr><td>{{ row['filename'] }}</td><td>{{ row['document_type'] }}</td><td>{{ row['summary'] }}</td><td>{% if row['overall_confidence'] is not none %}{{ row['overall_confidence'] }}%{% else %}–{% endif %}</td><td>{{ row['created_at'][:10] }}</td><td><span class="pill {{ row['status']|lower|replace(' ', '-') }}">{{ row['status'] }}</span></td><td><a href="{{ url_for('record', record_id=row['id']) }}">Open →</a></td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="empty"><b>No documents found</b><p>Upload a document to start your review queue.</p><a href="{{ url_for('index') }}">Upload document →</a></div>{% endif %}</section>{% endblock %}
+{% extends 'base.html' %}
+{% block title %}Documents · SmartDocs{% endblock %}
+{% block content %}
+<div class="pagehead">
+  <div>
+    <p class="eyebrow">Documents</p>
+    <h1>Your documents</h1>
+    <p>Add documents here. The ones the automatic checks could not accept are marked “Needs review”.</p>
+  </div>
+  <div class="actions">
+    <a class="btn btn-secondary" href="{{ url_for('export', kind='csv') }}">Export CSV</a>
+    <a class="btn btn-secondary" href="{{ url_for('export', kind='json') }}">Export JSON</a>
+  </div>
+</div>
+
+<section class="card upload-card">
+  <form action="{{ url_for('upload') }}" method="post" enctype="multipart/form-data" class="upload-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label class="dropzone" data-dropzone>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+      <b>Drop files here, or click to choose</b>
+      <span>Up to {{ max_batch }} files, 25 MB in total · PDF, PNG, JPG, TIFF, BMP, DOCX, XLSX, CSV, TXT</span>
+      <span class="chosen"></span>
+      <input type="file" name="document" multiple accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.docx,.xlsx,.csv,.txt" required>
+    </label>
+    <div class="upload-side">
+      <label>Document type
+        <select name="document_type">
+          {% for kind in doc_types %}<option>{{ kind }}</option>{% endfor %}
+        </select>
+      </label>
+      <button type="submit">Extract and check</button>
+      <p class="small muted">Auto-accepted when every check passes and required fields score {{ threshold }}% or more. Scanned PDFs: up to {{ max_ocr_pages }} pages each.</p>
+      <div class="busy"><span class="spinner"></span>Reading. Scans take a few seconds each.</div>
+    </div>
+  </form>
+</section>
+
+<nav class="tabs" aria-label="Filter by status">
+  {% for state in statuses %}
+  <a class="tab {{ 'active' if status == state }}" href="{{ url_for('queue', status=state, q=query or none) }}">{{ state }}<b>{{ counts[state] }}</b></a>
+  {% endfor %}
+</nav>
+
+<section class="card">
+  <div class="toolbar">
+    <form method="get" role="search">
+      <input type="hidden" name="status" value="{{ status }}">
+      <input type="search" name="q" placeholder="Search file names, fields, line items and document text" value="{{ query }}" aria-label="Search documents">
+      <button class="btn-secondary">Search</button>
+    </form>
+    {% if query %}<a class="btn btn-ghost" href="{{ url_for('queue', status=status) }}">Clear</a>{% endif %}
+  </div>
+
+  {% if records %}
+  <form method="post" action="{{ url_for('bulk') }}" data-bulk>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="return_status" value="{{ status }}">
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th class="check"><input type="checkbox" data-check-all aria-label="Select all on this page"></th><th>Document</th><th>Type</th><th class="hide-mobile">First field</th><th>Confidence</th><th class="hide-mobile">Added</th><th>Status</th><th></th></tr></thead>
+        <tbody>
+          {% for row in records %}
+          {% set score = row['overall_confidence'] %}
+          <tr>
+            <td class="check"><input type="checkbox" name="ids" value="{{ row['id'] }}" aria-label="Select {{ row['filename'] }}"></td>
+            <td class="file">{{ row['filename'] }}</td>
+            <td>{{ row['document_type'] }}</td>
+            <td class="summary hide-mobile">{{ row['summary'] }}</td>
+            <td class="num">{% if score is not none %}<span class="conf {{ 'low' if score < 50 else 'mid' if score < 70 else '' }}">{{ score }}%</span>{% else %}–{% endif %}</td>
+            <td class="num hide-mobile">{{ row['created_at'][:10] }}</td>
+            <td><span class="pill {{ row['status']|lower|replace(' ', '-') }}">{{ row['status'] }}</span></td>
+            <td><a href="{{ url_for('record', record_id=row['id']) }}">Open →</a></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="pager">
+      <span class="actions">
+        <button name="action" value="approve" class="btn-secondary">Approve selected</button>
+        <button name="action" value="reject" class="btn-danger">Reject selected</button>
+        <span>{{ total }} document{{ 's' if total != 1 }}{% if pages > 1 %} · page {{ page }} of {{ pages }}{% endif %}</span>
+      </span>
+      {% if pages > 1 %}
+      <span class="actions">
+        {% if page > 1 %}<a class="btn btn-secondary" href="{{ url_for('queue', status=status, q=query or none, page=page - 1) }}">← Previous</a>{% endif %}
+        {% if page < pages %}<a class="btn btn-secondary" href="{{ url_for('queue', status=status, q=query or none, page=page + 1) }}">Next →</a>{% endif %}
+      </span>
+      {% endif %}
+    </div>
+  </form>
+  {% else %}
+  <div class="empty">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+    <b>No documents found</b>
+    {% if query or status != 'All' %}
+    <p>Nothing matches this filter. Try another status or clear the search.</p>
+    <a class="btn btn-secondary" href="{{ url_for('queue') }}">Show all documents</a>
+    {% else %}
+    <p>Drop a file in the box above to get started.</p>
+    {% endif %}
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,29 @@
+{
+  "samples": 13,
+  "precision": 100.0,
+  "recall": 100.0,
+  "by_type": [
+    {
+      "type": "Invoice",
+      "precision": 100.0,
+      "recall": 100.0
+    },
+    {
+      "type": "Receipt",
+      "precision": 100.0,
+      "recall": 100.0
+    },
+    {
+      "type": "Application form",
+      "precision": 100.0,
+      "recall": 100.0
+    }
+  ],
+  "line_items": {
+    "precision": 77.8,
+    "recall": 77.8
+  },
+  "auto_accepted": 12,
+  "wrongly_accepted": 0,
+  "types_detected": 13
+}

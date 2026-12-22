@@ -1,6 +1,7 @@
 """Benchmark field extraction against the labelled samples.
 
-Run from the repository root:  python evaluate.py
+Run from the repository root:  python evaluate.py            (add --save to refresh
+samples/evaluation.json, which the app's overview page displays)
 
 For every field of every sample the extracted value is compared with the
 ground truth in samples/ground_truth.json:
@@ -40,6 +41,7 @@ def evaluate() -> dict:
     truth = json.loads((SAMPLES / "ground_truth.json").read_text(encoding="utf-8"))
     per_field = defaultdict(lambda: {"correct": 0, "predicted": 0, "actual": 0})
     documents = []
+    items = {"correct": 0, "predicted": 0, "actual": 0}
     for name, expected in truth.items():
         data = (SAMPLES / name).read_bytes()
         result = extraction.process(data, name, extraction.AUTO_DETECT)
@@ -59,10 +61,14 @@ def evaluate() -> dict:
                 stats["correct"] += 1
             elif normalise(field, got) != normalise(field, want):
                 wrong.append(f"{field}: got {got!r}, expected {want!r}")
+        # Line items: an item is correct when its description and amount both match.
+        want_items = {(normalise("", row["description"]), row["amount"]) for row in expected.get("line_items", [])}
+        got_items = {(normalise("", row["description"]), row["amount"]) for row in result["line_items"]}
+        items["correct"] += len(want_items & got_items); items["predicted"] += len(got_items); items["actual"] += len(want_items)
         documents.append({"name": name, "type_ok": result["document_type"] == doc_type, "detected": result["document_type"],
                           "status": result["status"], "overall": result["overall_confidence"],
                           "ocr": result["ocr_confidence"], "wrong": wrong})
-    return {"per_field": per_field, "documents": documents}
+    return {"per_field": per_field, "documents": documents, "line_items": items}
 
 
 def ratio(a: int, b: int) -> str:
@@ -85,6 +91,9 @@ def main() -> int:
     print(f"{'ALL FIELDS':<36}{ratio(totals['correct'], totals['predicted']):>10}{ratio(totals['correct'], totals['actual']):>9}")
 
     docs = report["documents"]
+    li = report["line_items"]
+    print(f"{'LINE ITEMS':<36}{ratio(li['correct'], li['predicted']):>10}{ratio(li['correct'], li['actual']):>9}")
+
     print(f"\n{'Sample':<18}{'Type':<8}{'Gate decision':<16}{'Conf':>5}{'OCR':>5}  Wrong fields")
     for d in docs:
         ocr = "-" if d["ocr"] is None else str(d["ocr"])
@@ -96,6 +105,20 @@ def main() -> int:
     print(f"\nDocument type detected correctly: {sum(d['type_ok'] for d in docs)}/{len(docs)}")
     print(f"Auto-accepted: {len(accepted)}/{len(docs)}; of those, with a wrong field: {len(bad_accepts)}")
     print(f"Sent to review: {len(docs) - len(accepted)}/{len(docs)}; of those, actually all correct: {len(clean_reviews)}")
+
+    if "--save" in sys.argv:
+        percent = lambda a, b: round(100 * a / b, 1) if b else 0.0
+        summary = {
+            "samples": len(docs),
+            "precision": percent(totals["correct"], totals["predicted"]), "recall": percent(totals["correct"], totals["actual"]),
+            "by_type": [{"type": doc_type, "precision": percent(s["correct"], s["predicted"]), "recall": percent(s["correct"], s["actual"])}
+                        for doc_type, s in by_type.items()],
+            "line_items": {"precision": percent(li["correct"], li["predicted"]), "recall": percent(li["correct"], li["actual"])},
+            "auto_accepted": len(accepted), "wrongly_accepted": len(bad_accepts),
+            "types_detected": sum(d["type_ok"] for d in docs),
+        }
+        (SAMPLES / "evaluation.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8", newline="\n")
+        print(f"\nSaved the summary to {SAMPLES / 'evaluation.json'} (shown on the app's overview page).")
     return 0
 
 

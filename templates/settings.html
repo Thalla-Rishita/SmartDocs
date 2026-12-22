@@ -1,0 +1,123 @@
+{% extends 'base.html' %}
+{% block title %}Settings · SmartDocs{% endblock %}
+{% block content %}
+<div class="pagehead">
+  <div>
+    <p class="eyebrow">Settings</p>
+    <h1>Your account</h1>
+    <p>Signed in as {{ email }}.</p>
+  </div>
+</div>
+
+<div class="grid grid-2">
+  <section class="card">
+    <h2>Profile and review threshold</h2>
+    <form method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="form" value="profile">
+      <div class="field">
+        <label>Name<input name="name" value="{{ session.get('user_name', '') }}" maxlength="80" required autocomplete="name"></label>
+      </div>
+      <div class="field">
+        <label for="threshold">Review threshold</label>
+        <div class="range">
+          <input type="range" id="threshold" name="threshold" min="50" max="95" step="5" value="{{ threshold }}" data-output="threshold-value">
+          <output id="threshold-value" for="threshold">{{ threshold }}%</output>
+        </div>
+        <span class="hint">A document is auto-accepted only when every required field scores at least this much and every check passes. Higher means more documents come to you; lower means more are accepted automatically.</span>
+      </div>
+      <button>Save settings</button>
+    </form>
+  </section>
+
+  <div class="stack">
+    <section class="card">
+      <h2>Change password</h2>
+      <form method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="form" value="password">
+        <div class="field"><label>Current password<input type="password" name="current_password" autocomplete="current-password" required></label></div>
+        <div class="field"><label>New password<input type="password" name="new_password" minlength="8" maxlength="128" autocomplete="new-password" required><span class="hint">At least 8 characters.</span></label></div>
+        <div class="field"><label>Repeat new password<input type="password" name="confirm_password" minlength="8" maxlength="128" autocomplete="new-password" required></label></div>
+        <button class="btn-secondary">Change password</button>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2>Appearance</h2>
+      <p class="small muted">Saved in this browser.</p>
+      <div class="segmented" role="group" aria-label="Theme">
+        <button type="button" data-set-theme="light" aria-pressed="false">Light</button>
+        <button type="button" data-set-theme="dark" aria-pressed="false">Dark</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Your data</h2>
+      <p class="small muted">Download everything SmartDocs has extracted for your account.</p>
+      <div class="actions">
+        <a class="btn btn-secondary" href="{{ url_for('export', kind='csv') }}">Export CSV</a>
+        <a class="btn btn-secondary" href="{{ url_for('export', kind='json') }}">Export JSON</a>
+      </div>
+    </section>
+  </div>
+</div>
+<section class="card top-gap" id="templates">
+  <div class="card-head">
+    <h2>Custom templates</h2>
+    <span class="small muted">{{ templates|length }} of {{ max_templates }}</span>
+  </div>
+  <p class="small muted">Define your own document type. For each field, list the labels that appear before its value in the document, such as “Policy No” or “Member ID”.</p>
+
+  {% if templates %}
+  <div class="tablewrap">
+    <table class="compact">
+      <thead><tr><th>Template</th><th>Fields</th><th>Auto-detect keywords</th><th></th></tr></thead>
+      <tbody>
+        {% for template in templates %}
+        <tr>
+          <td class="file">{{ template['name'] }}</td>
+          <td>{% for field in template['fields'] %}<span class="chip" title="{{ field['kind'] }} · looks for: {{ field['labels']|join(', ') }}">{{ field['name'] }}{{ ' *' if field['required'] }}</span> {% endfor %}</td>
+          <td class="muted">{{ template['keywords']|join(', ') or '–' }}</td>
+          <td>
+            <form method="post">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input type="hidden" name="form" value="template_delete">
+              <input type="hidden" name="template_name" value="{{ template['name'] }}">
+              <button class="btn-danger">Delete</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="small muted">* required: the document goes to review if this field is missing or low in confidence.</p>
+  {% endif %}
+
+  {% if templates|length < max_templates %}
+  <form method="post" class="template-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="form" value="template_add">
+    <h3>New template</h3>
+    <div class="grid grid-2">
+      <div class="field"><label>Template name<input name="template_name" maxlength="40" placeholder="Insurance policy" required></label></div>
+      <div class="field"><label>Auto-detect keywords<input name="template_keywords" placeholder="policy schedule, insured" maxlength="200"><span class="hint">Optional. Words, separated by commas, that mark a document as this type.</span></label></div>
+    </div>
+    <div class="template-rows">
+      <div class="template-row head"><span>Field name</span><span>Labels to look for</span><span>Kind</span><span>Required</span></div>
+      {% for i in range(template_rows) %}
+      <div class="template-row">
+        <input name="field_name_{{ i }}" maxlength="40" placeholder="{{ 'Policy number' if i == 0 else '' }}" aria-label="Field {{ i + 1 }} name">
+        <input name="field_labels_{{ i }}" maxlength="200" placeholder="{{ 'Policy No, Policy number' if i == 0 else '' }}" aria-label="Field {{ i + 1 }} labels">
+        <select name="field_kind_{{ i }}" aria-label="Field {{ i + 1 }} kind">{% for kind in kinds %}<option>{{ kind }}</option>{% endfor %}</select>
+        <input type="checkbox" name="field_required_{{ i }}" aria-label="Field {{ i + 1 }} is required">
+      </div>
+      {% endfor %}
+    </div>
+    <p class="small muted">Leave unused rows empty. Labels are separated by commas; if you leave them empty the field name is used.</p>
+    <button>Save template</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,54 @@
+{% extends 'base.html' %}
+{% block title %}SmartDocs · Document extraction with human review{% endblock %}
+{% block content %}
+<section class="hero">
+  <div>
+    <p class="eyebrow">Document extraction with human review</p>
+    <h1>Read every document. Review only the doubtful ones.</h1>
+    <p class="lead">SmartDocs pulls the key fields out of invoices, receipts and forms, checks them, and scores how sure it is. Confident documents are accepted automatically. The rest come to you with the reasons listed.</p>
+    <div class="actions">
+      <a class="btn btn-large" href="{{ url_for('signup') }}">Create a free account</a>
+      <a class="btn btn-large btn-secondary" href="{{ url_for('login') }}">Log in</a>
+    </div>
+  </div>
+  <div class="hero-card" aria-label="Example of an extracted invoice">
+    <div class="hero-row"><span>invoice_scan.png</span><span class="pill auto-accepted">Auto-accepted</span></div>
+    <div class="hero-row"><span>Invoice number</span><b>KPW-7781</b></div>
+    <div class="hero-row"><span>Vendor</span><b>Kavya Print Works</b></div>
+    <div class="hero-row"><span>Total</span><b>Rs. 14,160.00</b></div>
+    <div class="hero-row"><span>Subtotal + tax = total</span><b>passed</b></div>
+    <div class="hero-row"><span>Overall confidence</span><b>88%</b></div>
+  </div>
+</section>
+
+<section class="section">
+  <h2>How a document moves through SmartDocs</h2>
+  <div class="grid grid-4 steps">
+    <div class="step"><h3>Upload</h3><p>PDF, image, Word, Excel, CSV or text. The file is checked, fingerprinted and stored privately.</p></div>
+    <div class="step"><h3>Extract</h3><p>Text is read directly where possible. Scans go through open-source OCR on the server.</p></div>
+    <div class="step"><h3>Check</h3><p>Every field is scored, and the document is tested for missing values, bad dates, totals that do not add up, and duplicates.</p></div>
+    <div class="step"><h3>Decide</h3><p>Clean, confident documents are auto-accepted. Anything doubtful waits for a person to approve or reject.</p></div>
+  </div>
+</section>
+
+<section class="section">
+  <h2>What you get</h2>
+  <div class="grid grid-3">
+    <div class="card feature"><h3>Confidence on every field</h3><p>See at a glance which values were clearly labelled in the document and which were a best guess.</p></div>
+    <div class="card feature"><h3>Reasons, not just flags</h3><p>A document sent to review says why: low confidence, a total that does not match, a possible duplicate.</p></div>
+    <div class="card feature"><h3>Side-by-side review</h3><p>The original document sits next to the fields. Click a field to see where its value came from.</p></div>
+    <div class="card feature"><h3>A full history</h3><p>Every automatic decision and every human correction is recorded on the document.</p></div>
+    <div class="card feature"><h3>Line items and totals</h3><p>Item rows are read from invoices and receipts and checked against the subtotal and total.</p></div>
+    <div class="card feature"><h3>Your own templates</h3><p>Define a document type with your own fields and labels, and SmartDocs extracts it like the built-in ones.</p></div>
+    <div class="card feature"><h3>It remembers vendors</h3><p>Known vendors are trusted more. A first-time vendor or an unusually large total is held for review.</p></div>
+    <div class="card feature"><h3>Spend at a glance</h3><p>Totals by vendor and month from accepted documents, next to how the automatic review is performing.</p></div>
+    <div class="card feature"><h3>Batch upload, bulk approve</h3><p>Drop in up to ten files at once, then approve a whole set of documents in one click.</p></div>
+  </div>
+</section>
+
+<section class="section cta">
+  <h2>Try it with one document</h2>
+  <p>Create an account, upload an invoice or a receipt, and see what the automatic review makes of it.</p>
+  <a class="btn btn-large" href="{{ url_for('signup') }}">Get started</a>
+</section>
+{% endblock %}
