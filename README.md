@@ -135,3 +135,7 @@ See the repository's `LICENSE` file.
 `app_aws.py` contains helpers for private S3 document uploads and DynamoDB record storage. It uses boto3's default credential chain. On EC2, attach an instance profile IAM role; do not add access keys to source code.
 
 Configure `AWS_REGION`, `SMARTDOCS_S3_BUCKET`, and `SMARTDOCS_DDB_TABLE` as environment variables. The DynamoDB table is expected to use string partition key `tenant_id` and string sort key `document_key`. This module is a connectivity layer; the local Flask routes still use SQLite until explicitly wired to call these helpers.
+
+## Account login and signup
+
+SmartDocs provides signup and login with salted password hashes. Document records are scoped to the authenticated user. For local use, a development secret fallback is provided. Before hosting publicly, set a strong `SMARTDOCS_SECRET_KEY` environment variable, enable HTTPS, and add CSRF protection, rate limiting, account recovery, and production-grade database/storage configuration.
