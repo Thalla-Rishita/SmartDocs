@@ -129,3 +129,9 @@ Do not commit `.env` files, credentials, uploaded documents, or local databases.
 ## License
 
 See the repository's `LICENSE` file.
+
+## Optional AWS connectivity module
+
+`app_aws.py` contains helpers for private S3 document uploads and DynamoDB record storage. It uses boto3's default credential chain. On EC2, attach an instance profile IAM role; do not add access keys to source code.
+
+Configure `AWS_REGION`, `SMARTDOCS_S3_BUCKET`, and `SMARTDOCS_DDB_TABLE` as environment variables. The DynamoDB table is expected to use string partition key `tenant_id` and string sort key `document_key`. This module is a connectivity layer; the local Flask routes still use SQLite until explicitly wired to call these helpers.

@@ -1,0 +1,104 @@
+"""AWS storage helpers for SmartDocs.
+
+Credentials are provided by the standard boto3 credential chain. On EC2, attach
+an instance profile with least-privilege access to the configured S3 bucket and
+DynamoDB table. Never place AWS access keys in this file.
+
+Expected DynamoDB table key schema:
+  Partition key: tenant_id (String)
+  Sort key: document_key (String)
+"""
+from __future__ import annotations
+
+import os
+import uuid
+from datetime import datetime, timezone
+from typing import Any
+
+import boto3
+from botocore.exceptions import BotoCoreError, ClientError
+
+AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
+S3_BUCKET = os.environ.get("SMARTDOCS_S3_BUCKET", "")
+DDB_TABLE = os.environ.get("SMARTDOCS_DDB_TABLE", "SmartDocsDocuments")
+
+session = boto3.Session(region_name=AWS_REGION)
+s3 = session.client("s3")
+dynamodb = session.resource("dynamodb")
+documents_table = dynamodb.Table(DDB_TABLE)
+
+
+def health_check() -> dict[str, Any]:
+    """Check AWS configuration and service access without printing credentials."""
+    if not S3_BUCKET:
+        raise RuntimeError("Set SMARTDOCS_S3_BUCKET to your private S3 bucket name.")
+    try:
+        # HeadBucket confirms this identity can access the configured bucket.
+        s3.head_bucket(Bucket=S3_BUCKET)
+        table_status = documents_table.table_status
+        return {"region": AWS_REGION, "bucket_accessible": True, "table": DDB_TABLE, "table_status": table_status}
+    except (ClientError, BotoCoreError) as exc:
+        raise RuntimeError(f"AWS connectivity check failed: {exc}") from exc
+
+
+def upload_document(file_bytes: bytes, filename: str, tenant_id: str, content_type: str = "application/octet-stream") -> str:
+    """Upload original document bytes to a private bucket; return the S3 object key."""
+    if not S3_BUCKET:
+        raise RuntimeError("SMARTDOCS_S3_BUCKET is not configured.")
+    if not tenant_id.strip():
+        raise ValueError("tenant_id is required.")
+    safe_name = os.path.basename(filename).replace("\\", "_").replace("/", "_")
+    key = f"tenants/{tenant_id}/documents/{uuid.uuid4().hex}/{safe_name}"
+    try:
+        s3.put_object(Bucket=S3_BUCKET, Key=key, Body=file_bytes, ContentType=content_type, ServerSideEncryption="AES256")
+        return key
+    except (ClientError, BotoCoreError) as exc:
+        raise RuntimeError(f"Could not upload document to S3: {exc}") from exc
+
+
+def save_document_record(tenant_id: str, filename: str, document_type: str, s3_key: str,
+                         extracted_fields: dict[str, str], status: str = "Pending", notes: str = "") -> str:
+    """Save reviewed document metadata and fields to DynamoDB; return its document key."""
+    if not tenant_id.strip():
+        raise ValueError("tenant_id is required.")
+    if status not in {"Pending", "Approved", "Rejected"}:
+        raise ValueError("status must be Pending, Approved, or Rejected.")
+    created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    document_key = f"{created_at}#{uuid.uuid4().hex}"
+    item = {
+        "tenant_id": tenant_id,
+        "document_key": document_key,
+        "filename": filename,
+        "document_type": document_type,
+        "s3_bucket": S3_BUCKET,
+        "s3_key": s3_key,
+        "extracted_fields": extracted_fields,
+        "review_status": status,
+        "reviewer_notes": notes,
+        "created_at": created_at,
+    }
+    try:
+        documents_table.put_item(Item=item, ConditionExpression="attribute_not_exists(tenant_id) AND attribute_not_exists(document_key)")
+        return document_key
+    except (ClientError, BotoCoreError) as exc:
+        raise RuntimeError(f"Could not save document record to DynamoDB: {exc}") from exc
+
+
+def get_document_record(tenant_id: str, document_key: str) -> dict[str, Any] | None:
+    """Fetch one record using its full DynamoDB primary key."""
+    try:
+        response = documents_table.get_item(Key={"tenant_id": tenant_id, "document_key": document_key}, ConsistentRead=True)
+        return response.get("Item")
+    except (ClientError, BotoCoreError) as exc:
+        raise RuntimeError(f"Could not read document record from DynamoDB: {exc}") from exc
+
+
+def list_tenant_documents(tenant_id: str, limit: int = 50) -> list[dict[str, Any]]:
+    """List a tenant's newest records. Query uses the partition key, not a table scan."""
+    if not 1 <= limit <= 100:
+        raise ValueError("limit must be between 1 and 100.")
+    try:
+        response = documents_table.query(KeyConditionExpression="tenant_id = :tenant", ExpressionAttributeValues={":tenant": tenant_id}, ScanIndexForward=False, Limit=limit)
+        return response.get("Items", [])
+    except (ClientError, BotoCoreError) as exc:
+        raise RuntimeError(f"Could not list tenant documents from DynamoDB: {exc}") from exc
