@@ -1,4 +1,4 @@
-"""AWS storage helpers for SmartDocs.
+"""AWS storage helpers for SmartDocs (S3 and DynamoDB only; OCR runs locally).
 
 Credentials are provided by the standard boto3 credential chain. On EC2, attach
 an instance profile with least-privilege access to the configured S3 bucket and
@@ -26,25 +26,9 @@ DDB_USERS_TABLE = os.environ.get("SMARTDOCS_USERS_TABLE", "SmartDocsUsers")
 
 session = boto3.Session(region_name=AWS_REGION)
 s3 = session.client("s3")
-textract = session.client("textract")
 dynamodb = session.resource("dynamodb")
 documents_table = dynamodb.Table(DDB_TABLE)
 users_table = dynamodb.Table(DDB_USERS_TABLE)
-
-
-def detect_document_text(image_bytes: bytes) -> str:
-    """Recognize text in one image/page using Amazon Textract."""
-    if not image_bytes:
-        return ""
-    try:
-        response = textract.detect_document_text(Document={"Bytes": image_bytes})
-        return "\n".join(
-            block["Text"]
-            for block in response.get("Blocks", [])
-            if block.get("BlockType") == "LINE" and block.get("Text")
-        )
-    except (ClientError, BotoCoreError) as exc:
-        raise RuntimeError(f"Amazon Textract could not read this page: {exc}") from exc
 
 
 def create_user(email: str, name: str, password_hash: str) -> str:
@@ -145,15 +129,27 @@ def get_document_record(tenant_id: str, document_key: str) -> dict[str, Any] | N
         raise RuntimeError(f"Could not read document record from DynamoDB: {exc}") from exc
 
 
-def list_tenant_documents(tenant_id: str, limit: int = 50) -> list[dict[str, Any]]:
-    """List a tenant's newest records. Query uses the partition key, not a table scan."""
+def list_tenant_documents(tenant_id: str) -> list[dict[str, Any]]:
+    """List all of a tenant's records, newest first.
+
+    Query uses the partition key, not a table scan, and follows pagination so
+    the queue, counts, search, and exports are not silently truncated.
+    """
     if not isinstance(tenant_id, str) or not tenant_id.strip():
         raise ValueError("tenant_id is required.")
-    if not 1 <= limit <= 100:
-        raise ValueError("limit must be between 1 and 100.")
+    params: dict[str, Any] = {
+        "KeyConditionExpression": "tenant_id = :tenant",
+        "ExpressionAttributeValues": {":tenant": tenant_id},
+        "ScanIndexForward": False,
+    }
+    items: list[dict[str, Any]] = []
     try:
-        response = documents_table.query(KeyConditionExpression="tenant_id = :tenant", ExpressionAttributeValues={":tenant": tenant_id}, ScanIndexForward=False, Limit=limit)
-        return response.get("Items", [])
+        while True:
+            response = documents_table.query(**params)
+            items.extend(response.get("Items", []))
+            if "LastEvaluatedKey" not in response:
+                return items
+            params["ExclusiveStartKey"] = response["LastEvaluatedKey"]
     except (ClientError, BotoCoreError) as exc:
         raise RuntimeError(f"Could not list tenant documents from DynamoDB: {exc}") from exc
 
