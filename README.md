@@ -119,7 +119,7 @@ SmartDocs/
 - Field extraction uses lightweight, document-type-specific heuristics. It is not a trained machine-learning model, so reviewers should verify every suggestion.
 - The current database is local SQLite and is suitable for a local prototype. A multi-user or cloud deployment should use persistent managed storage and appropriate access controls.
 - Spreadsheet uploads are read for review; SmartDocs does not connect to or modify an external employee database.
-- The app currently has no user accounts or role-based access control.
+- Signup and login are available, with document records scoped to the logged-in account. This prototype does not yet include organization/team roles or administrator controls.
 - OCR quality depends on scan clarity, orientation, and Tesseract language data.
 
 ## Security notes
@@ -139,3 +139,6 @@ Configure `AWS_REGION`, `SMARTDOCS_S3_BUCKET`, and `SMARTDOCS_DDB_TABLE` as envi
 ## Account login and signup
 
 SmartDocs provides signup and login with salted password hashes. Document records are scoped to the authenticated user. For local use, a development secret fallback is provided. Before hosting publicly, set a strong `SMARTDOCS_SECRET_KEY` environment variable, enable HTTPS, and add CSRF protection, rate limiting, account recovery, and production-grade database/storage configuration.
+
+
+The AWS helper currently expects an EC2 instance role that can call `s3:PutObject` on the SmartDocs bucket, `s3:HeadBucket` (or the bucket-level permission AWS requires for the connectivity check), and `dynamodb:DescribeTable`, `dynamodb:PutItem`, `dynamodb:GetItem`, and `dynamodb:Query` on the configured table. Scope permissions to the one bucket and table. Use the authenticated user's ID as the `tenant_id` when wiring the helper into Flask routes.

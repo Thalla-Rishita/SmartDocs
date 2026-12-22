@@ -14,6 +14,7 @@ import os
 import uuid
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import quote
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
@@ -45,10 +46,11 @@ def upload_document(file_bytes: bytes, filename: str, tenant_id: str, content_ty
     """Upload original document bytes to a private bucket; return the S3 object key."""
     if not S3_BUCKET:
         raise RuntimeError("SMARTDOCS_S3_BUCKET is not configured.")
-    if not tenant_id.strip():
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
         raise ValueError("tenant_id is required.")
-    safe_name = os.path.basename(filename).replace("\\", "_").replace("/", "_")
-    key = f"tenants/{tenant_id}/documents/{uuid.uuid4().hex}/{safe_name}"
+    safe_name = os.path.basename(filename).replace("\\", "_").replace("/", "_").strip() or "document"
+    safe_tenant = quote(tenant_id.strip(), safe="")
+    key = f"tenants/{safe_tenant}/documents/{uuid.uuid4().hex}/{safe_name}"
     try:
         s3.put_object(Bucket=S3_BUCKET, Key=key, Body=file_bytes, ContentType=content_type, ServerSideEncryption="AES256")
         return key
@@ -59,7 +61,7 @@ def upload_document(file_bytes: bytes, filename: str, tenant_id: str, content_ty
 def save_document_record(tenant_id: str, filename: str, document_type: str, s3_key: str,
                          extracted_fields: dict[str, str], status: str = "Pending", notes: str = "") -> str:
     """Save reviewed document metadata and fields to DynamoDB; return its document key."""
-    if not tenant_id.strip():
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
         raise ValueError("tenant_id is required.")
     if status not in {"Pending", "Approved", "Rejected"}:
         raise ValueError("status must be Pending, Approved, or Rejected.")
@@ -95,6 +97,8 @@ def get_document_record(tenant_id: str, document_key: str) -> dict[str, Any] | N
 
 def list_tenant_documents(tenant_id: str, limit: int = 50) -> list[dict[str, Any]]:
     """List a tenant's newest records. Query uses the partition key, not a table scan."""
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        raise ValueError("tenant_id is required.")
     if not 1 <= limit <= 100:
         raise ValueError("limit must be between 1 and 100.")
     try:
