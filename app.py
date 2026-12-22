@@ -1,72 +1,84 @@
 from __future__ import annotations
 
 import csv
+import hmac
 import io
 import json
 import os
 import re
-from datetime import datetime, timezone
-from pathlib import Path
-
-import fitz
-import pytesseract
-from flask import Flask, Response, flash, redirect, render_template, request, url_for, session
-from PIL import Image
-from docx import Document
-from openpyxl import load_workbook
-from werkzeug.utils import secure_filename
-from werkzeug.security import generate_password_hash, check_password_hash
+import secrets
+from datetime import datetime, timedelta, timezone
 from functools import wraps
-import app_aws
 
-ROOT = Path(__file__).resolve().parent
-SCHEMAS = {
-    "Invoice": ["Invoice number", "Invoice date", "Vendor", "Subtotal", "Tax", "Total", "Currency"],
-    "Receipt": ["Merchant", "Receipt number", "Date", "Subtotal", "Tax", "Total", "Currency", "Payment method"],
-    "Purchase order": ["PO number", "Order date", "Buyer", "Supplier", "Delivery date", "Total", "Currency"],
-    "Contract": ["Parties", "Effective date", "End date", "Contract value", "Currency", "Key terms"],
-    "Resume / CV": ["Name", "Email", "Phone", "Location", "Education", "Skills", "Experience"],
-    "Application form": ["Applicant name", "Email", "Phone", "Application date", "Role or program", "Qualifications"],
-    "Essay": ["Title", "Author", "Date", "Topic", "Main points", "Summary"],
-    "Letter": ["Sender", "Recipient", "Date", "Subject", "Letter type", "Key details"],
-    "Report": ["Title", "Organization", "Reporting period", "Date", "Key figures", "Summary"],
-    "Employee spreadsheet / database": ["Table or sheet names", "Columns", "Row count", "Sample records", "Notes"],
-    "General document": ["Title", "Organization or people", "Dates", "Amounts", "Reference numbers", "Key information"],
-}
-DOC_TYPES = list(SCHEMAS)
-FIELDS = SCHEMAS["Invoice"]
-LABELS = {name: name for names in SCHEMAS.values() for name in names}
-ALLOWED = {"pdf", "png", "jpg", "jpeg", "tif", "tiff", "bmp", "docx", "xlsx", "csv", "txt"}
+from flask import Flask, Response, abort, flash, redirect, render_template, request, session, url_for
+from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.utils import secure_filename
+
+import app_aws
+import extraction
+from extraction import AUTO_DETECT, DOC_TYPES, SCHEMAS
+
+# "Needs review" and "Auto-accepted" are set by the confidence gate; a reviewer
+# then moves a document to "Approved" or "Rejected".
+STATUSES = ["Needs review", "Auto-accepted", "Approved", "Rejected"]
+REVIEWER_STATUSES = ["Needs review", "Approved", "Rejected"]
+
+MAX_FAILED_LOGINS = 5
+LOCKOUT_MINUTES = 15
+EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+DEV_SECRET = "development-only-change-this-secret-before-hosting"
+DUMMY_HASH = generate_password_hash(secrets.token_hex(16))
+
 app = Flask(__name__)
-app.secret_key = os.environ.get("SMARTDOCS_SECRET_KEY", "development-only-change-this-secret-before-hosting")
+app.secret_key = os.environ.get("SMARTDOCS_SECRET_KEY", DEV_SECRET)
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+# Set SMARTDOCS_COOKIE_SECURE=1 once the site is served over HTTPS.
+app.config["SESSION_COOKIE_SECURE"] = os.environ.get("SMARTDOCS_COOKIE_SECURE") == "1"
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(hours=12)
 app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024
-
-@app.template_filter("from_json")
-def from_json(value):
-    return json.loads(value)
-
-# Tesseract is found on PATH by default. TESSERACT_CMD overrides it; on Windows
-# the standard installer location is used when present.
-if os.environ.get("TESSERACT_CMD"):
-    pytesseract.pytesseract.tesseract_cmd = os.environ["TESSERACT_CMD"]
-elif os.name == "nt":
-    _tess = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
-    if _tess.exists():
-        pytesseract.pytesseract.tesseract_cmd = str(_tess)
+if app.secret_key == DEV_SECRET:
+    app.logger.warning("SMARTDOCS_SECRET_KEY is not set; using the development key. Do not host the app like this.")
 
 
-def ocr_image(image_bytes: bytes) -> str:
-    """Recognize text in one image or rendered page using local Tesseract OCR."""
-    try:
-        with Image.open(io.BytesIO(image_bytes)) as image:
-            return pytesseract.image_to_string(image.convert("RGB")).strip()
-    except pytesseract.TesseractNotFoundError as exc:
-        raise RuntimeError(
-            "Tesseract OCR is not installed on the server. Install it "
-            "(Ubuntu: sudo apt install tesseract-ocr) or set TESSERACT_CMD to its path."
-        ) from exc
+def csrf_token() -> str:
+    if "csrf_token" not in session:
+        session["csrf_token"] = secrets.token_urlsafe(32)
+    return session["csrf_token"]
+
+
+app.jinja_env.globals["csrf_token"] = csrf_token
+
+
+@app.before_request
+def check_csrf():
+    """Every state-changing request must carry the token issued to this session."""
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        sent = request.form.get("csrf_token", "")
+        expected = session.get("csrf_token", "")
+        if not expected or not hmac.compare_digest(sent, expected):
+            abort(400, description="This form has expired or was not sent from SmartDocs. Go back, reload the page, and try again.")
+
+
+@app.after_request
+def security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
+        "img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+    if "user_id" in session:
+        response.headers.setdefault("Cache-Control", "no-store")  # private pages stay out of shared caches
+    return response
+
+
+def start_session(user_id: str, name: str) -> None:
+    session.clear()  # a fresh session (and CSRF token) on every login
+    session.permanent = True
+    session["user_id"] = user_id
+    session["user_name"] = name
 
 
 def login_required(view):
@@ -79,105 +91,12 @@ def login_required(view):
     return wrapped
 
 
-def extract(data: bytes, filename: str) -> tuple[str, str]:
-    pages = []
-    suffix = Path(filename).suffix.lower()
-    if suffix == ".pdf":
-        with fitz.open(stream=data, filetype="pdf") as pdf:
-            for page in pdf:
-                text = page.get_text().strip()
-                if not text:
-                    pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
-                    text = ocr_image(pix.tobytes("png"))
-                pages.append(text)
-        return "\n\n".join(pages), "PDF text with Tesseract OCR fallback"
-    if suffix == ".docx":
-        doc = Document(io.BytesIO(data))
-        return "\n".join(p.text for p in doc.paragraphs if p.text.strip()), "Word document text"
-    if suffix == ".xlsx":
-        wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
-        for sheet in wb:
-            pages.append(f"SHEET: {sheet.title}\n" + "\n".join(" | ".join(str(c) if c is not None else "" for c in row) for row in sheet.iter_rows(values_only=True)))
-        return "\n\n".join(pages), "Excel workbook tables"
-    if suffix == ".csv":
-        return data.decode("utf-8-sig", errors="replace"), "CSV table"
-    if suffix == ".txt":
-        return data.decode("utf-8-sig", errors="replace"), "Text file"
-    return ocr_image(data), "Tesseract OCR"
+def tenant() -> str:
+    return str(session["user_id"])
 
 
-def parse_fields(text: str, document_type: str = "Invoice") -> tuple[dict[str, str], dict[str, int]]:
-    fields = SCHEMAS.get(document_type, SCHEMAS["General document"])
-    out = {f: "" for f in fields}
-    confidence = {f: 0 for f in fields}
-    # General fallback candidates are useful for every document type.
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    for f in fields:
-        if f in {"Title", "Merchant", "Vendor", "Supplier", "Organization", "Buyer", "Parties", "Organization or people"} and lines:
-            out[f] = lines[0][:120]; confidence[f] = 35
-        elif f in {"Key information", "Key terms", "Summary"}:
-            out[f] = " ".join(lines[:5])[:500]; confidence[f] = 20
-        elif f in {"Dates", "Date", "Order date", "Invoice date", "Effective date", "Delivery date", "End date", "Reporting period"}:
-            m = re.search(r"\b(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})\b", text)
-            if m: out[f] = m.group(0); confidence[f] = 55
-        elif f in {"Amounts", "Contract value", "Total", "Subtotal", "Tax", "Key figures"}:
-            m = re.search(r"(?:\$|€|£)?\s*\d[\d,]*(?:\.\d{2})", text)
-            if m: out[f] = m.group(0).strip(); confidence[f] = 45
-        elif f == "Currency":
-            m = re.search(r"\b(?:USD|EUR|GBP|CAD|AUD|JPY)\b|\$|€|£", text, re.I)
-            if m: out[f] = {"$":"USD","€":"EUR","£":"GBP"}.get(m.group(0),m.group(0).upper()); confidence[f] = 65
-    if document_type != "Invoice":
-        emails = re.findall(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", text)
-        phones = re.findall(r"(?:\+?\d[\d ()-]{7,}\d)", text)
-        if "Email" in out and emails: out["Email"] = emails[0]; confidence["Email"] = 90
-        if "Phone" in out and phones: out["Phone"] = phones[0].strip(); confidence["Phone"] = 70
-        if document_type == "Employee spreadsheet / database":
-            lines = [line for line in text.splitlines() if line.strip()]
-            if lines: out["Columns"] = lines[1] if len(lines)>1 else lines[0]; confidence["Columns"] = 75
-            out["Row count"] = str(max(0,len(lines)-2)); confidence["Row count"] = 85
-            out["Sample records"] = "\n".join(lines[2:5]); confidence["Sample records"] = 65
-        return out, confidence
-    patterns = {
-        "Invoice number": (r"^\s*(?:invoice\s*(?:no\.?|number|#)|inv\s*#)\s*[:#-]?\s*([A-Z0-9][A-Z0-9/-]*)", 90),
-        "Invoice date": (r"^\s*(?:invoice\s*)?date\s*[:#-]?\s*([0-9]{1,4}[./-][0-9]{1,2}[./-][0-9]{1,4})", 85),
-        "Subtotal": (r"^\s*subtotal\s*:\s*([$€£]?\s*[0-9,]+(?:\.\d{2})?)", 90),
-        "Tax": (r"^\s*(?:tax|vat)\s*:\s*([$€£]?\s*[0-9,]+(?:\.\d{2})?)", 85),
-        "Total": (r"^\s*(?:invoice\s+)?total\s*:\s*([$€£]?\s*[0-9,]+(?:\.\d{2})?)", 90),
-        "Currency": (r"^\s*currency\s*:\s*([A-Z]{3})|\b(USD|EUR|GBP|CAD|AUD|JPY)\b|\$|€|£", 75),
-    }
-    for key, (pattern, score) in patterns.items():
-        match = re.search(pattern, text, re.I | re.M)
-        if match:
-            value = next((group for group in match.groups() if group), match.group(0)).strip()
-            out[key] = {"$": "USD", "€": "EUR", "£": "GBP"}.get(value, value).upper()
-            confidence[key] = score
-    if lines:
-        out["Vendor"] = lines[0][:120]
-        confidence["Vendor"] = 45
-    return out, confidence
-
-
-def checks(fields: dict[str, str]) -> list[str]:
-    issues = [f"Missing {key.lower()}" for key in ("Invoice number", "Invoice date", "Vendor", "Total") if not fields.get(key, "").strip()]
-    nums = {}
-    for key in ("Subtotal", "Tax", "Total"):
-        try:
-            nums[key] = float(re.sub(r"[^\d.\-]", "", fields.get(key, "")))
-        except ValueError:
-            pass
-    if all(key in nums for key in ("Subtotal", "Tax", "Total")) and abs(nums["Subtotal"] + nums["Tax"] - nums["Total"]) > 0.02:
-        issues.append("Subtotal plus tax does not match total")
-    return issues
-
-
-def rows(status="All", query="", user_id=None):
-    records = app_aws.list_tenant_documents(str(user_id))
-    if status != "All":
-        records = [r for r in records if r.get("review_status") == status]
-    if query:
-        q = query.lower()
-        records = [r for r in records if q in r.get("filename", "").lower() or q in r.get("source_text", "").lower() or q in json.dumps(r.get("extracted_fields", {})).lower()]
-    return [view_record(r) for r in records]
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def view_record(r: dict) -> dict:
@@ -187,10 +106,32 @@ def view_record(r: dict) -> dict:
     schema = SCHEMAS.get(r.get("document_type", ""), [])
     fields = {key: stored[key] for key in schema if key in stored}
     fields.update((key, value) for key, value in stored.items() if key not in fields)
-    r = {**r, "extracted_fields": fields}
+    status = r.get("review_status", "Needs review")
     summary = next((f"{key}: {value}" for key, value in fields.items() if str(value).strip()), "")
-    return {**r, "status": r.get("review_status", "Pending"), "notes": r.get("reviewer_notes", ""),
-            "fields_json": json.dumps(fields), "id": r["document_key"], "summary": summary[:80]}
+    return {
+        **r,
+        "extracted_fields": fields,
+        "id": r["document_key"],
+        "status": status if status in STATUSES else "Needs review",  # older records used "Pending"
+        "notes": r.get("reviewer_notes", ""),
+        "summary": summary[:80],
+        # DynamoDB returns numbers as Decimal; templates and JSON want plain ints.
+        "confidence": {key: int(value) for key, value in r.get("confidence", {}).items()},
+        "overall_confidence": int(r["overall_confidence"]) if r.get("overall_confidence") is not None else None,
+        "review_reasons": list(r.get("review_reasons", [])),
+        "history": [dict(entry) for entry in r.get("history", [])],
+    }
+
+
+def rows(status="All", query=""):
+    records = [view_record(r) for r in app_aws.list_tenant_documents(tenant())]
+    if status != "All":
+        records = [r for r in records if r["status"] == status]
+    if query:
+        q = query.lower()
+        records = [r for r in records if q in r.get("filename", "").lower() or q in r.get("source_text", "").lower()
+                   or q in json.dumps(r["extracted_fields"]).lower()]
+    return records
 
 
 @app.route("/signup", methods=["GET", "POST"])
@@ -199,16 +140,17 @@ def signup():
         name = request.form.get("name", "").strip()
         email = request.form.get("email", "").strip().lower()
         password = request.form.get("password", "")
-        if not name or not email or len(password) < 8:
-            flash("Enter your name and email. Password must be at least 8 characters.", "error")
+        if not name or len(name) > 80 or not EMAIL_RE.fullmatch(email) or len(email) > 254:
+            flash("Enter your name and a valid email address.", "error")
+            return render_template("signup.html")
+        if not 8 <= len(password) <= 128:
+            flash("Password must be at least 8 characters.", "error")
             return render_template("signup.html")
         try:
             user_id = app_aws.create_user(email, name, generate_password_hash(password))
-            session.clear(); session["user_id"] = user_id; session["user_name"] = name
+            start_session(user_id, name)
             return redirect(url_for("index"))
-        except ValueError as exc:
-            flash(str(exc), "error")
-        except RuntimeError as exc:
+        except (ValueError, RuntimeError) as exc:
             flash(str(exc), "error")
     return render_template("signup.html")
 
@@ -223,9 +165,24 @@ def login():
         except RuntimeError as exc:
             flash(str(exc), "error")
             return render_template("login.html")
-        if user and check_password_hash(user["password_hash"], password):
-            session.clear(); session["user_id"] = user["user_id"]; session["user_name"] = user["name"]
+        now = datetime.now(timezone.utc)
+        locked_until = user.get("locked_until", "") if user else ""
+        if locked_until and locked_until > now.isoformat(timespec="seconds"):
+            minutes = max(1, round((datetime.fromisoformat(locked_until) - now).total_seconds() / 60))
+            flash(f"Too many failed attempts. Try again in about {minutes} minute(s).", "error")
+            return render_template("login.html"), 429
+        if user and len(password) <= 128 and check_password_hash(user["password_hash"], password):
+            if user.get("failed_logins") or locked_until:
+                app_aws.set_login_failures(email, 0, "")
+            start_session(user["user_id"], user["name"])
             return redirect(url_for("index"))
+        if not user:
+            check_password_hash(DUMMY_HASH, password[:128])  # same work as a real check, so timing reveals nothing
+        if user:
+            # Count failures on the account; lock it for a while after too many.
+            failures = int(user.get("failed_logins", 0)) + 1
+            lock = (now + timedelta(minutes=LOCKOUT_MINUTES)).isoformat(timespec="seconds") if failures >= MAX_FAILED_LOGINS else ""
+            app_aws.set_login_failures(email, 0 if lock else failures, lock)
         flash("Email or password is incorrect.", "error")
     return render_template("login.html")
 
@@ -239,9 +196,9 @@ def logout():
 @app.get("/")
 @login_required
 def index():
-    current = rows(user_id=session["user_id"])
-    counts = {state: sum(1 for row in current if row["status"] == state) for state in ("Pending", "Approved", "Rejected")}
-    return render_template("index.html", counts=counts, doc_types=DOC_TYPES, user_name=session.get("user_name"))
+    current = rows()
+    counts = {state: sum(1 for row in current if row["status"] == state) for state in STATUSES}
+    return render_template("index.html", counts=counts, doc_types=[AUTO_DETECT, *DOC_TYPES], user_name=session.get("user_name"))
 
 
 @app.post("/upload")
@@ -249,86 +206,137 @@ def index():
 def upload():
     file = request.files.get("document")
     if not file or not file.filename:
-        flash("Choose a PDF or image first.", "error"); return redirect(url_for("index"))
-    filename = secure_filename(file.filename)
-    if "." not in filename or filename.rsplit(".", 1)[1].lower() not in ALLOWED:
-        flash("Unsupported file type. Upload a PDF or a supported image.", "error"); return redirect(url_for("index"))
+        flash("Choose a file first.", "error"); return redirect(url_for("index"))
+    filename = secure_filename(file.filename)[-120:]
+    if "." not in filename.strip("."):
+        # Names in non-Latin scripts lose everything but the extension; keep the file usable.
+        extension = file.filename.rsplit(".", 1)[-1].lower() if "." in file.filename else ""
+        filename = f"document.{secure_filename(extension)}" if extension else "document"
+    data = file.read()
+    existing = app_aws.list_tenant_documents(tenant())
     try:
-        document_type = request.form.get("document_type", "General document")
-        if document_type not in SCHEMAS: document_type = "General document"
-        file_bytes = file.read()
-        text, method = extract(file_bytes, filename)
-        if not text:
-            flash("No text was detected. Try a clearer scan.", "error"); return redirect(url_for("index"))
-        suggested, confidence = parse_fields(text, document_type)
-        s3_key = app_aws.upload_document(file_bytes, filename, str(session["user_id"]), file.mimetype or "application/octet-stream")
-        return render_template("review.html", filename=filename, source_text=text, fields=SCHEMAS[document_type], values=suggested, confidence=confidence, issues=checks(suggested) if document_type == "Invoice" else [], method=method, new_record=True, document_type=document_type, s3_key=s3_key)
+        result = extraction.process(data, filename, request.form.get("document_type", AUTO_DETECT), existing)
+    except extraction.UploadError as exc:
+        flash(str(exc), "error"); return redirect(url_for("index"))
+    except RuntimeError:
+        raise
     except Exception as exc:
+        app.logger.exception("Extraction failed for %s", filename)
         flash(f"Could not process document: {exc}", "error"); return redirect(url_for("index"))
 
+    # The original file goes to S3 and the tracking record to DynamoDB before anyone
+    # reviews it, so every upload is accounted for even if the reviewer never returns.
+    s3_key = app_aws.upload_document(data, filename, tenant(), file.mimetype or "application/octet-stream")
+    try:
+        document_key = _save_upload(filename, result, s3_key)
+    except Exception:
+        app_aws.delete_document_object(s3_key)  # do not leave a stored file with no record
+        raise
+    if result["status"] == "Auto-accepted":
+        flash(f"Auto-accepted: every check passed with {result['overall_confidence']}% confidence. You can still edit it below.", "success")
+    else:
+        flash(f"Sent to review: {len(result['reasons'])} thing(s) need a person to check.", "error")
+    return redirect(url_for("record", record_id=document_key))
 
-@app.post("/save")
-@login_required
-def save():
-    values = {key: request.form.get("field_" + str(i), "").strip() for i, key in enumerate(json.loads(request.form.get("field_names", "[]")))}
-    document_type = request.form.get("document_type", "General document")
-    status = request.form.get("status", "Pending")
-    if status not in {"Pending", "Approved", "Rejected"}:
-        status = "Pending"
-    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    app_aws.save_document_record(str(session["user_id"]), request.form.get("filename", "document"), document_type,
-        request.form.get("s3_key", ""), values, source_text=request.form.get("source_text", ""),
-        status=status, notes=request.form.get("notes", "").strip())
-    flash(f"Review saved as {status.lower()}.", "success"); return redirect(url_for("queue"))
+
+def _save_upload(filename: str, result: dict, s3_key: str) -> str:
+    return app_aws.save_document_record(
+        tenant(), filename, result["document_type"], s3_key, result["values"],
+        source_text=result["source_text"], status=result["status"],
+        extra={
+            "confidence": result["confidence"],
+            "overall_confidence": result["overall_confidence"],
+            "review_reasons": result["reasons"],
+            "auto_decision": result["status"],
+            "type_detected": result["type_detected"],
+            "extraction_method": result["extraction_method"],
+            "ocr_confidence": result["ocr_confidence"],
+            "file_type": result["file_type"],
+            "file_size": result["file_size"],
+            "checksum_sha256": result["checksum_sha256"],
+            "history": [{"at": now_iso(), "by": session.get("user_name", "User"), "action": "Uploaded", "changes": []}, {
+                "at": now_iso(), "by": "SmartDocs (automatic)",
+                "action": "Auto-accepted" if result["status"] == "Auto-accepted" else "Sent to review",
+                "changes": result["reasons"] or [f"All checks passed at {result['overall_confidence']}% confidence"],
+            }],
+        },
+    )
 
 
 @app.get("/queue")
 @login_required
 def queue():
     status = request.args.get("status", "All")
-    if status not in {"All", "Pending", "Approved", "Rejected"}:
+    if status not in {"All", *STATUSES}:
         status = "All"
-    return render_template("queue.html", records=rows(status, request.args.get("q", ""),session["user_id"]), status=status, query=request.args.get("q", ""), fields=FIELDS, labels=LABELS)
+    query = request.args.get("q", "")
+    return render_template("queue.html", records=rows(status, query), status=status, query=query, statuses=["All", *STATUSES])
 
 
 @app.get("/record/<path:record_id>")
 @login_required
 def record(record_id):
-    item = app_aws.get_document_record(str(session["user_id"]), record_id)
+    item = app_aws.get_document_record(tenant(), record_id)
     if not item:
         flash("Record not found.", "error"); return redirect(url_for("queue"))
     item = view_record(item)
-    values = item["extracted_fields"]
-    return render_template("review.html", filename=item["filename"], source_text=item.get("source_text", ""), fields=list(values),
-                           values=values, confidence={}, issues=[], method="Saved source text", new_record=False, item=item, document_type=item["document_type"])
+    return render_template("review.html", item=item, fields=list(item["extracted_fields"]), values=item["extracted_fields"],
+                           reviewer_statuses=REVIEWER_STATUSES, threshold=extraction.REVIEW_THRESHOLD)
 
 
 @app.post("/record/<path:record_id>/update")
 @login_required
 def update(record_id):
-    values = {key: request.form.get("field_" + str(i), "").strip() for i, key in enumerate(json.loads(request.form.get("field_names", "[]")))}
-    status = request.form.get("status", "Pending")
-    if status not in {"Pending", "Approved", "Rejected"}:
-        status = "Pending"
-    app_aws.update_document_record(str(session["user_id"]), record_id, values, status, request.form.get("notes", "").strip())
+    item = app_aws.get_document_record(tenant(), record_id)
+    if not item:
+        flash("Record not found.", "error"); return redirect(url_for("queue"))
+    # Field names come from the stored record, never from the submitted form.
+    before = view_record(item)
+    fields = list(before["extracted_fields"])
+    values = {key: request.form.get(f"field_{i}", "").strip()[:2000] for i, key in enumerate(fields)}
+    status = request.form.get("status", "Needs review")
+    if status not in REVIEWER_STATUSES:
+        status = "Needs review"
+    # Re-run the checks on the corrected values so fixed problems disappear from the record.
+    issues = extraction.run_checks(item["document_type"], values, app_aws.list_tenant_documents(tenant()), skip_key=record_id)
+    notes = request.form.get("notes", "").strip()[:2000]
+    # Review history: who changed which field, and what they decided.
+    changes = [f"{key}: “{before['extracted_fields'][key]}” → “{values[key]}”" for key in fields
+               if str(before["extracted_fields"][key]).strip() != values[key]]
+    if notes != before["notes"]:
+        changes.append("Notes updated")
+    entry = {"at": now_iso(), "by": session.get("user_name", "User"), "action": f"Marked {status}", "changes": changes}
+    history = (before["history"] + [entry])[-50:]
+    app_aws.update_document_record(tenant(), record_id, values, status, notes, reasons=issues, history=history)
     flash("Record updated.", "success"); return redirect(url_for("record", record_id=record_id))
 
 
 @app.get("/export/<kind>")
 @login_required
 def export(kind):
-    records = rows(user_id=session["user_id"])
-    data = [{"id": row["id"], "filename": row["filename"], "document_type": row["document_type"], "created_at": row["created_at"], "status": row["status"], "notes": row["notes"], **json.loads(row["fields_json"])} for row in records]
+    data = [{"id": row["id"], "filename": row["filename"], "document_type": row["document_type"], "created_at": row["created_at"],
+             "status": row["status"], "overall_confidence": row["overall_confidence"], "notes": row["notes"],
+             **row["extracted_fields"]} for row in rows()]
     if kind == "json":
         return Response(json.dumps(data, indent=2), mimetype="application/json", headers={"Content-Disposition": "attachment; filename=smartdocs_records.json"})
     if kind == "csv":
         # Records of different document types have different fields; use every column seen.
-        fieldnames = ["id", "filename", "document_type", "created_at", "status", "notes"]
+        fieldnames = ["id", "filename", "document_type", "created_at", "status", "overall_confidence", "notes"]
         for row in data:
             fieldnames.extend(key for key in row if key not in fieldnames)
         output = io.StringIO(); writer = csv.DictWriter(output, fieldnames=fieldnames, restval=""); writer.writeheader(); writer.writerows(data)
         return Response(output.getvalue(), mimetype="text/csv", headers={"Content-Disposition": "attachment; filename=smartdocs_records.csv"})
     flash("Unknown export format.", "error"); return redirect(url_for("queue"))
+
+
+@app.errorhandler(400)
+def bad_request(error):
+    return render_template("error.html", message=error.description), 400
+
+
+@app.errorhandler(404)
+def not_found(_error):
+    return render_template("error.html", message="That page does not exist."), 404
 
 
 @app.errorhandler(413)
@@ -346,5 +354,3 @@ def service_error(error):
 if __name__ == "__main__":
     # Local development only. On a server, run under gunicorn (see deploy/).
     app.run(host=os.environ.get("SMARTDOCS_HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "5000")), debug=False)
-
-

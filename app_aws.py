@@ -24,6 +24,8 @@ S3_BUCKET = os.environ.get("SMARTDOCS_S3_BUCKET", "")
 DDB_TABLE = os.environ.get("SMARTDOCS_DDB_TABLE", "SmartDocsDocuments")
 DDB_USERS_TABLE = os.environ.get("SMARTDOCS_USERS_TABLE", "SmartDocsUsers")
 
+STATUSES = {"Needs review", "Auto-accepted", "Approved", "Rejected"}
+
 session = boto3.Session(region_name=AWS_REGION)
 s3 = session.client("s3")
 dynamodb = session.resource("dynamodb")
@@ -61,6 +63,19 @@ def get_user_by_email(email: str) -> dict[str, Any] | None:
         raise RuntimeError(f"Could not read account from DynamoDB: {exc}") from exc
 
 
+def set_login_failures(email: str, failures: int, locked_until: str) -> None:
+    """Record failed-login state on an account (0 and "" clear it)."""
+    try:
+        users_table.update_item(
+            Key={"email": email.strip().lower()},
+            UpdateExpression="SET failed_logins=:failures, locked_until=:until",
+            ExpressionAttributeValues={":failures": failures, ":until": locked_until},
+            ConditionExpression="attribute_exists(email)",
+        )
+    except (ClientError, BotoCoreError) as exc:
+        raise RuntimeError(f"Could not update account in DynamoDB: {exc}") from exc
+
+
 def health_check() -> dict[str, Any]:
     """Check AWS configuration and service access without printing credentials."""
     if not S3_BUCKET:
@@ -90,14 +105,29 @@ def upload_document(file_bytes: bytes, filename: str, tenant_id: str, content_ty
         raise RuntimeError(f"Could not upload document to S3: {exc}") from exc
 
 
+def delete_document_object(s3_key: str) -> None:
+    """Remove an uploaded file from the bucket. Missing objects are not an error."""
+    if not S3_BUCKET or not s3_key:
+        return
+    try:
+        s3.delete_object(Bucket=S3_BUCKET, Key=s3_key)
+    except (ClientError, BotoCoreError) as exc:
+        raise RuntimeError(f"Could not delete document from S3: {exc}") from exc
+
+
 def save_document_record(tenant_id: str, filename: str, document_type: str, s3_key: str,
                          extracted_fields: dict[str, str], source_text: str = "",
-                         status: str = "Pending", notes: str = "") -> str:
-    """Save reviewed document metadata and fields to DynamoDB; return its document key."""
+                         status: str = "Needs review", notes: str = "",
+                         extra: dict[str, Any] | None = None) -> str:
+    """Save a document's tracking record and extracted fields to DynamoDB; return its document key.
+
+    `extra` carries the intake metadata (confidence scores, review reasons,
+    checksum, file size, extraction method). None values are dropped.
+    """
     if not isinstance(tenant_id, str) or not tenant_id.strip():
         raise ValueError("tenant_id is required.")
-    if status not in {"Pending", "Approved", "Rejected"}:
-        raise ValueError("status must be Pending, Approved, or Rejected.")
+    if status not in STATUSES:
+        raise ValueError(f"status must be one of: {', '.join(sorted(STATUSES))}.")
     created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     document_key = f"{created_at}#{uuid.uuid4().hex}"
     item = {
@@ -113,6 +143,7 @@ def save_document_record(tenant_id: str, filename: str, document_type: str, s3_k
         "reviewer_notes": notes,
         "created_at": created_at,
     }
+    item.update({key: value for key, value in (extra or {}).items() if value is not None and key not in item})
     try:
         documents_table.put_item(Item=item, ConditionExpression="attribute_not_exists(tenant_id) AND attribute_not_exists(document_key)")
         return document_key
@@ -155,18 +186,21 @@ def list_tenant_documents(tenant_id: str) -> list[dict[str, Any]]:
 
 
 def update_document_record(tenant_id: str, document_key: str, extracted_fields: dict[str, str],
-                           status: str, notes: str = "") -> None:
+                           status: str, notes: str = "", reasons: list[str] | None = None,
+                           history: list[dict[str, Any]] | None = None) -> None:
     """Update review fields only on a record owned by the supplied tenant."""
-    if status not in {"Pending", "Approved", "Rejected"}:
-        raise ValueError("status must be Pending, Approved, or Rejected.")
+    if status not in STATUSES:
+        raise ValueError(f"status must be one of: {', '.join(sorted(STATUSES))}.")
     try:
         documents_table.update_item(
             Key={"tenant_id": tenant_id, "document_key": document_key},
-            UpdateExpression="SET extracted_fields=:fields, review_status=:status, reviewer_notes=:notes, reviewed_at=:reviewed",
+            UpdateExpression="SET extracted_fields=:fields, review_status=:status, reviewer_notes=:notes, reviewed_at=:reviewed, review_reasons=:reasons, history=:history",
             ExpressionAttributeValues={
                 ":fields": extracted_fields,
                 ":status": status,
                 ":notes": notes,
+                ":reasons": list(reasons or []),
+                ":history": list(history or []),
                 ":reviewed": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             },
             ConditionExpression="attribute_exists(tenant_id) AND attribute_exists(document_key)",

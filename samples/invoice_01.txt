@@ -1,0 +1,15 @@
+Northwind Traders Ltd
+123 Market Street, Pune
+
+INVOICE
+Invoice Number: INV-1001
+Invoice Date: 2026-11-03
+Bill To: Rao Hardware
+
+Item                Qty   Price
+Steel brackets       40   25.00
+
+Subtotal: $1,000.00
+Tax: $180.00
+Total: $1,180.00
+Currency: USD

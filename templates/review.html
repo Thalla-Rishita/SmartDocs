@@ -1,2 +1,63 @@
-{% extends 'base.html' %}{% block title %}Review {{ filename }}{% endblock %}{% block content %}<a class="back" href="{{ url_for('queue') }}">← Review queue</a><div class="pagehead"><p class="eyebrow">{{ document_type|upper }}</p><h1>Review document</h1><p>{{ filename }} · {{ method }}</p></div>{% if issues %}<div class="notice"><b>Needs attention</b><ul>{% for issue in issues %}<li>{{ issue }}</li>{% endfor %}</ul></div>{% endif %}<div class="review-grid"><section class="card"><h2>Extracted text</h2><pre>{{ source_text }}</pre></section><section class="card"><h2>Suggested fields</h2><p class="muted">Suggestions are heuristic. Confirm or edit them before saving.</p><form method="post" action="{{ url_for('save') if new_record else url_for('update', record_id=item['id']) }}"><input type="hidden" name="field_names" value='{{ fields|tojson }}'><input type="hidden" name="document_type" value="{{ document_type }}">{% if new_record %}<input type="hidden" name="filename" value="{{ filename }}"><input type="hidden" name="source_text" value="{{ source_text }}"><input type="hidden" name="s3_key" value="{{ s3_key }}">{% endif %}{% for field in fields %}<label>{{ field }}{% if confidence.get(field) is not none and field in confidence %}<small class="score">{{ confidence[field] }}% rule score</small>{% endif %}<input name="field_{{ loop.index0 }}" value="{{ values.get(field, '') }}"></label>{% endfor %}<label>Reviewer notes<textarea name="notes">{{ item['notes'] if item else '' }}</textarea></label><label>Decision<select name="status">{% for state in ['Pending','Approved','Rejected'] %}<option {{ 'selected' if item and item['status']==state else '' }}>{{ state }}</option>{% endfor %}</select></label><button>{{ 'Save review' if new_record else 'Update record' }}</button></form></section></div>{% endblock %}
+{% extends 'base.html' %}
+{% block title %}Review {{ item['filename'] }}{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('queue') }}">← Review queue</a>
+<div class="pagehead">
+  <p class="eyebrow">{{ item['document_type']|upper }}{% if item.get('type_detected') %} · TYPE DETECTED AUTOMATICALLY{% endif %}</p>
+  <h1>Review document</h1>
+  <p>{{ item['filename'] }}{% if item.get('extraction_method') %} · {{ item['extraction_method'] }}{% endif %}</p>
+</div>
 
+<div class="verdict">
+  <span class="pill {{ item['status']|lower|replace(' ', '-') }}">{{ item['status'] }}</span>
+  {% if item['overall_confidence'] is not none %}<span>Overall confidence <b>{{ item['overall_confidence'] }}%</b> (review threshold {{ threshold }}%)</span>{% endif %}
+  {% if item.get('ocr_confidence') is not none %}<span>OCR quality <b>{{ item['ocr_confidence']|int }}%</b></span>{% endif %}
+</div>
+
+{% if item['review_reasons'] %}
+<div class="notice">
+  <b>Needs a person to check</b>
+  <ul>{% for reason in item['review_reasons'] %}<li>{{ reason }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+
+<div class="review-grid">
+  <section class="card">
+    <h2>Extracted text</h2>
+    <pre>{{ item.get('source_text', '') }}</pre>
+  </section>
+  <section class="card">
+    <h2>Extracted fields</h2>
+    <p class="muted">Suggestions come from rules, not a trained model. Confirm or correct them before approving.</p>
+    <form method="post" action="{{ url_for('update', record_id=item['id']) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      {% for field in fields %}
+      {% set score = item['confidence'].get(field) %}
+      <label>{{ field }}
+        {% if score is not none %}<small class="score {{ 'low' if score < threshold else 'ok' }}">{{ score }}% confidence</small>{% endif %}
+        <input name="field_{{ loop.index0 }}" value="{{ values.get(field, '') }}">
+      </label>
+      {% endfor %}
+      <label>Reviewer notes<textarea name="notes">{{ item['notes'] }}</textarea></label>
+      <label>Decision
+        <select name="status">
+          {% set current = 'Approved' if item['status'] == 'Auto-accepted' else item['status'] %}
+          {% for state in reviewer_statuses %}<option {{ 'selected' if current == state else '' }}>{{ state }}</option>{% endfor %}
+        </select>
+      </label>
+      <button>Save review</button>
+    </form>
+  </section>
+</div>
+{% if item['history'] %}
+<section class="card history">
+  <h2>Review history</h2>
+  <ol>
+    {% for entry in item['history']|reverse %}
+    <li><b>{{ entry['action'] }}</b> by {{ entry['by'] }} <span class="muted">· {{ entry['at'][:16]|replace('T', ' ') }} UTC</span>
+      {% if entry['changes'] %}<ul>{% for change in entry['changes'] %}<li>{{ change }}</li>{% endfor %}</ul>{% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+</section>
+{% endif %}
+{% endblock %}

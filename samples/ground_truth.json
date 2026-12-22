@@ -1,0 +1,146 @@
+{
+  "invoice_01.txt": {
+    "document_type": "Invoice",
+    "fields": {
+      "Invoice number": "INV-1001",
+      "Invoice date": "2026-11-03",
+      "Vendor": "Northwind Traders Ltd",
+      "Subtotal": "1000.00",
+      "Tax": "180.00",
+      "Total": "1180.00",
+      "Currency": "USD"
+    }
+  },
+  "invoice_02.txt": {
+    "document_type": "Invoice",
+    "fields": {
+      "Invoice number": "BL/2026/0457",
+      "Invoice date": "14.10.2026",
+      "Vendor": "Blauwal Logistik GmbH",
+      "Subtotal": "2450.00",
+      "Tax": "465.50",
+      "Total": "2915.50",
+      "Currency": "EUR"
+    }
+  },
+  "invoice_03.png": {
+    "document_type": "Invoice",
+    "fields": {
+      "Invoice number": "KPW-7781",
+      "Invoice date": "21 Nov 2026",
+      "Vendor": "Kavya Print Works",
+      "Subtotal": "12000.00",
+      "Tax": "2160.00",
+      "Total": "14160.00",
+      "Currency": "INR"
+    }
+  },
+  "invoice_04.pdf": {
+    "document_type": "Invoice",
+    "fields": {
+      "Invoice number": "2026-0093",
+      "Invoice date": "5 December 2026",
+      "Vendor": "Harbor Office Supply",
+      "Subtotal": "200.00",
+      "Tax": "16.00",
+      "Total": "216.00",
+      "Currency": "USD"
+    }
+  },
+  "receipt_01.txt": {
+    "document_type": "Receipt",
+    "fields": {
+      "Merchant": "Green Leaf Grocery",
+      "Receipt number": "R-55120",
+      "Date": "2026-12-02",
+      "Subtotal": "18.40",
+      "Tax": "1.47",
+      "Total": "19.87",
+      "Currency": "USD",
+      "Payment method": "Visa"
+    }
+  },
+  "receipt_02.txt": {
+    "document_type": "Receipt",
+    "fields": {
+      "Merchant": "CITY CAFE",
+      "Receipt number": "884213",
+      "Date": "12/11/2026",
+      "Subtotal": "6.25",
+      "Tax": "0.50",
+      "Total": "6.75",
+      "Currency": "",
+      "Payment method": "Cash"
+    }
+  },
+  "receipt_03.png": {
+    "document_type": "Receipt",
+    "fields": {
+      "Merchant": "Sunrise Pharmacy",
+      "Receipt number": "SP-30077",
+      "Date": "2026-11-28",
+      "Subtotal": "12.50",
+      "Tax": "0.75",
+      "Total": "13.25",
+      "Currency": "USD",
+      "Payment method": "Mastercard"
+    }
+  },
+  "receipt_04.png": {
+    "document_type": "Receipt",
+    "fields": {
+      "Merchant": "Metro Fuel Station",
+      "Receipt number": "MF-90412",
+      "Date": "2026-11-30",
+      "Subtotal": "40.00",
+      "Tax": "3.20",
+      "Total": "43.20",
+      "Currency": "USD",
+      "Payment method": "Debit Card"
+    }
+  },
+  "form_01.txt": {
+    "document_type": "Application form",
+    "fields": {
+      "Applicant name": "Priya Nair",
+      "Email": "priya.nair@example.com",
+      "Phone": "+91 98450 12345",
+      "Application date": "2026-11-18",
+      "Role or program": "Data Analyst",
+      "Qualifications": "B.Sc. Statistics"
+    }
+  },
+  "form_02.txt": {
+    "document_type": "Application form",
+    "fields": {
+      "Applicant name": "Daniel Okafor",
+      "Email": "d.okafor@example.org",
+      "Phone": "020 7946 0321",
+      "Application date": "9 October 2026",
+      "Role or program": "M.Sc. Environmental Engineering",
+      "Qualifications": "B.Eng. Civil Engineering, 2024"
+    }
+  },
+  "form_03.png": {
+    "document_type": "Application form",
+    "fields": {
+      "Applicant name": "Meera Joshi",
+      "Email": "meera.joshi@example.com",
+      "Phone": "080 4123 9900",
+      "Application date": "2026-12-05",
+      "Role or program": "Weekend Tutor",
+      "Qualifications": "B.Ed. English"
+    }
+  },
+  "form_04.docx": {
+    "document_type": "Application form",
+    "fields": {
+      "Applicant name": "Arjun Mehta",
+      "Email": "arjun.mehta@example.net",
+      "Phone": "011 2345 6789",
+      "Application date": "01/12/2026",
+      "Role or program": "Library Membership",
+      "Qualifications": "M.A. History"
+    }
+  }
+}

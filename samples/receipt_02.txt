@@ -1,0 +1,15 @@
+CITY CAFE
+Shop 4, Lake Road
+
+Receipt 884213
+12/11/2026 08:41
+Cashier: Ana
+
+Cappuccino          3.50
+Croissant           2.75
+SUBTOTAL            6.25
+TAX                 0.50
+TOTAL               6.75
+CASH               10.00
+CHANGE DUE          3.25
+Thank you!
