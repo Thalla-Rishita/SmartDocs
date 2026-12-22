@@ -10,13 +10,21 @@
       button.setAttribute('aria-pressed', String(button.dataset.setTheme === theme));
     });
   }
+  // Where supported, the new theme spreads out in a circle from the control that was clicked.
+  function switchTheme(theme, event) {
+    var calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!document.startViewTransition || calm || theme === document.documentElement.getAttribute('data-theme')) { setTheme(theme); return; }
+    document.documentElement.style.setProperty('--vx', event.clientX + 'px');
+    document.documentElement.style.setProperty('--vy', event.clientY + 'px');
+    document.startViewTransition(function () { setTheme(theme); });
+  }
   document.querySelectorAll('[data-toggle-theme]').forEach(function (button) {
-    button.addEventListener('click', function () {
-      setTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+    button.addEventListener('click', function (event) {
+      switchTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark', event);
     });
   });
   document.querySelectorAll('[data-set-theme]').forEach(function (button) {
-    button.addEventListener('click', function () { setTheme(button.dataset.setTheme); });
+    button.addEventListener('click', function (event) { switchTheme(button.dataset.setTheme, event); });
   });
   setTheme(document.documentElement.getAttribute('data-theme') || 'light');
 

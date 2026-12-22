@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import csv
+import gzip
+import hashlib
 import hmac
 import io
 import json
@@ -25,6 +27,7 @@ STATUSES = ["Needs review", "Auto-accepted", "Approved", "Rejected"]
 REVIEWER_STATUSES = ["Needs review", "Approved", "Rejected"]
 PREVIEWABLE = {"pdf", *extraction.IMAGE_SUFFIXES}
 PAGE_SIZE = 20
+MAX_DOCUMENTS = 500  # per account, so one account cannot fill the bucket
 MAX_BATCH = 10      # files per upload
 MAX_TEMPLATES = 10  # custom templates per account
 TEMPLATE_ROWS = 8   # field rows on the new-template form
@@ -66,17 +69,54 @@ def check_csrf():
             abort(400, description="This form has expired or was not sent from SmartDocs. Go back, reload the page, and try again.")
 
 
+_asset_versions: dict[str, str] = {}
+
+
+def asset(filename: str) -> str:
+    """URL of a static file with a content hash, so browsers can cache it for a year and still see changes."""
+    path = Path(app.static_folder) / filename
+    stamp = f"{path.stat().st_mtime_ns}" if path.exists() else "0"
+    cached = _asset_versions.get(filename, "")
+    if not cached.startswith(stamp + ":"):
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()[:12] if path.exists() else "0"
+        cached = _asset_versions[filename] = f"{stamp}:{digest}"
+    return url_for("static", filename=filename, v=cached.split(":", 1)[1])
+
+
+app.jinja_env.globals["asset"] = asset
+COMPRESSIBLE = {"text/html", "text/css", "text/javascript", "application/javascript", "application/json", "text/csv", "image/svg+xml"}
+
+
 @app.after_request
-def security_headers(response):
+def finish_response(response):
+    # Security headers on everything.
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "same-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
+    response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
     response.headers.setdefault(
         "Content-Security-Policy",
-        "default-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
-        "img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
-    if "user_id" in session:
-        response.headers.setdefault("Cache-Control", "no-store")  # private pages stay out of shared caches
+        "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; "
+        "font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; "
+        "base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+    # Caching: versioned static files for a year; private pages never stored.
+    if request.endpoint == "static":
+        if request.args.get("v"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif "user_id" in session:
+        response.headers.setdefault("Cache-Control", "no-store")
+    # Compression for text responses when the browser accepts it.
+    if (response.status_code == 200 and response.mimetype in COMPRESSIBLE and "Content-Encoding" not in response.headers
+            and "gzip" in request.headers.get("Accept-Encoding", "").lower() and request.method != "HEAD"):
+        response.direct_passthrough = False
+        body = response.get_data()
+        if len(body) >= 600:
+            response.set_data(gzip.compress(body, compresslevel=6))
+            response.headers["Content-Encoding"] = "gzip"
+            response.headers.pop("ETag", None)  # the stored ETag described the uncompressed bytes
+        response.headers.add("Vary", "Accept-Encoding")
     return response
 
 
@@ -310,7 +350,7 @@ def sample_accuracy() -> dict | None:
 @app.get("/")
 def index():
     if "user_id" not in session:
-        return render_template("landing.html")
+        return render_template("landing.html", accuracy=sample_accuracy())
     current = rows()
     counts = {state: sum(1 for row in current if row["status"] == state) for state in STATUSES}
     scored = [row["overall_confidence"] for row in current if row["overall_confidence"] is not None]
@@ -364,6 +404,9 @@ def upload():
         flash(f"Upload up to {MAX_BATCH} files at a time.", "error"); return redirect(url_for("queue"))
     wanted_type = request.form.get("document_type", AUTO_DETECT)
     existing = app_aws.list_tenant_documents(tenant())
+    if len(existing) + len(files) > MAX_DOCUMENTS:
+        flash(f"An account can hold up to {MAX_DOCUMENTS} documents. Delete some you no longer need, then upload again.", "error")
+        return redirect(url_for("queue"))
     saved, failed = [], []
     for file in files:
         filename = clean_filename(file.filename)
@@ -374,9 +417,9 @@ def upload():
             failed.append(f"{filename}: {exc}"); continue
         except RuntimeError:
             raise
-        except Exception as exc:
+        except Exception:
             app.logger.exception("Extraction failed for %s", filename)
-            failed.append(f"{filename}: could not be processed ({exc})"); continue
+            failed.append(f"{filename}: could not be read. The file may be damaged or in an unusual format."); continue
         # The original file goes to S3 and the tracking record to DynamoDB before anyone
         # reviews it, so every upload is accounted for even if the reviewer never returns.
         s3_key = app_aws.upload_document(data, filename, tenant(), file.mimetype or "application/octet-stream")
@@ -610,7 +653,7 @@ def template_from_form(form, existing_names: set[str]) -> tuple[dict | None, str
         if field_name.lower() in seen:
             return None, f"The field “{field_name}” is listed twice."
         seen.add(field_name.lower())
-        labels = [" ".join(label.split())[:40] for label in form.get(f"field_labels_{i}", "").split(",")]
+        labels = [" ".join(label.split()).rstrip(": ")[:40] for label in form.get(f"field_labels_{i}", "").split(",")]
         kind = form.get(f"field_kind_{i}", "Text")
         fields.append({"name": field_name, "labels": [label for label in labels if label][:6] or [field_name],
                        "kind": kind if kind in extraction.TEMPLATE_KINDS else "Text",
@@ -683,7 +726,10 @@ def export(kind):
         data = [{**base(row), **row["extracted_fields"], "line_items": row["line_items"]} for row in records]
         return Response(json.dumps(data, indent=2), mimetype="application/json", headers={"Content-Disposition": "attachment; filename=smartdocs_records.json"})
     if kind == "csv":
-        data = [{**base(row), "line_item_count": len(row["line_items"]), **row["extracted_fields"]} for row in records]
+        # A cell that starts with = + - or @ would run as a formula when the file is opened in a spreadsheet.
+        safe = lambda value: "'" + value if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r") else value
+        data = [{key: safe(value) for key, value in {**base(row), "line_item_count": len(row["line_items"]), **row["extracted_fields"]}.items()}
+                for row in records]
         # Records of different document types have different fields; use every column seen.
         fieldnames = ["id", "filename", "document_type", "created_at", "status", "overall_confidence", "notes", "line_item_count"]
         for row in data:
@@ -708,6 +754,11 @@ def not_found(_error):
 @app.errorhandler(413)
 def too_large(_error):
     flash("The upload is too large. The limit is 25 MB in total.", "error"); return redirect(url_for("queue"))
+
+
+@app.errorhandler(500)
+def server_error(_error):
+    return render_template("error.html", message="Something went wrong on our side. Please try again."), 500
 
 
 @app.errorhandler(RuntimeError)

@@ -26,7 +26,7 @@ It runs on four AWS services: **EC2** (the app), **S3** (original files), **Dyna
 | Review workspace | The document beside its fields, confidence colours, click a field to find it in the text, line items, keyboard shortcuts (`A` approve, `R` reject, `S` save, `N` next), re-extract as another type, download or delete the original, full history |
 | Settings | Name, password, personal review threshold (50 to 95%), light or dark theme, data export, and custom templates |
 
-Pages work without JavaScript; scripts only add drag-and-drop, highlighting, shortcuts, select-all and the theme switch.
+The look is paper and ink with one green accent: a serif for headings, monospaced figures, light (paper) and dark (ink) themes. Motion follows the same idea: a 3D stack of paper on the landing page that leans toward the pointer and fans apart on scroll, a pipeline section driven by scroll position, highlighter marks and a scan line, an ink stamp when a document is decided, charts and counters that animate in. All of it is optional: pages work without JavaScript, and every animation switches off when the visitor's system asks for reduced motion.
 
 ## Custom templates
 
@@ -44,7 +44,7 @@ Invoice, receipt, purchase order, contract, resume / CV, application form, essay
 | XLSX | Sheet names and cell values |
 | CSV, TXT | Plain text |
 
-An upload is limited to 10 files and 25 MB in total, and each document to about 300 KB of extracted text.
+An upload is limited to 10 files and 25 MB in total, each document to about 300 KB of extracted text, and each account to 500 documents.
 
 ## Extraction accuracy
 
@@ -118,7 +118,7 @@ sudo cp deploy/smartdocs.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now smartdocs
 ```
 
-The app runs under gunicorn at `http://<public-ip>:5000/`, survives logout and reboot, and logs to `journalctl -u smartdocs`. To update: `git pull`, `.venv/bin/pip install -r requirements.txt`, `sudo systemctl restart smartdocs`.
+The app runs under gunicorn at `http://<public-ip>:5000/`, survives logout and reboot, and logs to `journalctl -u smartdocs`. Pages, styles and scripts are gzip-compressed, and static files carry a content hash in their URL so browsers cache them for a year. To update: `git pull`, `.venv/bin/pip install -r requirements.txt`, `sudo systemctl restart smartdocs`.
 
 ## Security
 
@@ -127,7 +127,10 @@ The app runs under gunicorn at `http://<public-ip>:5000/`, survives logout and r
 - An account is locked for 15 minutes after 5 failed logins. Passwords can be changed in Settings.
 - Original files are downloaded through links that expire after 5 minutes; deleting a document removes its record and its file.
 - Storage details (S3 key, extracted text, field names) stay on the server and are never trusted from the browser.
-- Security headers: a content security policy with no inline scripts or styles, no framing, no content-type sniffing.
+- Security headers: a content security policy with no inline scripts or styles, no framing, no content-type sniffing, and a permissions policy that switches off camera, microphone and location.
+- CSV exports neutralise values that a spreadsheet would run as formulas.
+- Error pages never show internal details; they are logged on the server instead.
+- Oversized PDF pages and images are scaled down before rendering, so one file cannot exhaust the server's memory. An account can hold up to 500 documents.
 - Uploads are validated by content, not just by extension.
 
 Not yet in place: HTTPS (needs a domain name), password reset, and team roles. Do not use real sensitive documents on a deployment served over plain HTTP.
@@ -144,7 +147,7 @@ SmartDocs/
 ├── tests/              # pytest suite with in-memory AWS stand-ins
 ├── deploy/             # systemd unit and environment file example
 ├── templates/          # one template per page
-├── static/             # style.css (light and dark themes), app.js, theme.js
+├── static/             # style.css (layout), fx.css (paper-and-ink look and motion), app.js, fx.js, theme.js
 └── requirements.txt, requirements-dev.txt
 ```
 

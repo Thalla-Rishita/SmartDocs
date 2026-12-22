@@ -675,3 +675,76 @@ def test_overview_shows_sample_accuracy(client, user):
     upload(client, INVOICE, "inv.txt")
     page = client.get("/").get_data(as_text=True)
     assert "Extraction accuracy" in page and "labelled samples" in page and "Line items" in page and "real documents will score lower" in page
+
+
+# -------------------------------------------- final hardening and performance
+
+def test_csv_export_neutralises_spreadsheet_formulas(client, user, aws):
+    upload(client, b"=cmd|' /C calc'!A0\nInvoice Number: INV-5\nInvoice Date: 2026-11-03\nTotal: 5.00\n", "evil.txt", doc_type="Invoice")
+    record = only_record(aws)
+    assert record["extracted_fields"]["Vendor"].startswith("=cmd")
+    row = client.get("/export/csv").get_data(as_text=True).splitlines()[1]
+    assert ",'=cmd|" in row or ",\"'=cmd|" in row
+    assert json.loads(client.get("/export/json").data)[0]["Vendor"].startswith("=cmd")  # JSON keeps the true value
+
+
+def test_account_document_cap(client, user, aws, monkeypatch):
+    import app as app_module
+    monkeypatch.setattr(app_module, "MAX_DOCUMENTS", 1)
+    upload(client, INVOICE, "one.txt")
+    page = upload(client, BAD_INVOICE, "two.txt").get_data(as_text=True)
+    assert "An account can hold up to 1 documents" in page and len(aws.documents.items) == 1 and len(aws.s3.objects) == 1
+
+
+def test_unexpected_extraction_error_does_not_leak_details(client, user, aws, monkeypatch):
+    import extraction
+    def boom(*args, **kwargs):
+        raise KeyError("/srv/secret/internal/path.py line 42")
+    monkeypatch.setattr(extraction, "process", boom)
+    page = upload(client, INVOICE, "inv.txt").get_data(as_text=True)
+    assert "could not be read" in page and "secret" not in page and aws.documents.items == {}
+
+
+def test_unexpected_server_error_shows_a_plain_page(client, user, monkeypatch):
+    import app as app_module
+    app_module.app.config["PROPAGATE_EXCEPTIONS"] = False
+    monkeypatch.setattr(app_module, "review_insights", lambda records: 1 / 0)
+    try:
+        response = client.get("/")
+    finally:
+        app_module.app.config["PROPAGATE_EXCEPTIONS"] = None
+    assert response.status_code == 500 and b"Something went wrong on our side" in response.data and b"ZeroDivisionError" not in response.data
+
+
+def test_static_files_are_versioned_cached_and_compressed(client, user):
+    page = client.get("/").get_data(as_text=True)
+    urls = re.findall(r'(?:href|src)="(/static/[^"]+)"', page)
+    assert len(urls) == 5 and all(re.search(r"\?v=[0-9a-f]{12}$", url) for url in urls)
+    plain = client.get(urls[1])
+    assert plain.headers["Cache-Control"] == "public, max-age=31536000, immutable" and "Content-Encoding" not in plain.headers
+    squeezed = client.get(urls[1], headers={"Accept-Encoding": "gzip, br"})
+    import gzip
+    assert squeezed.headers["Content-Encoding"] == "gzip" and gzip.decompress(squeezed.data) == plain.data
+    assert len(squeezed.data) < len(plain.data) / 2
+    assert client.get("/static/style.css").headers.get("Cache-Control") != "public, max-age=31536000, immutable"  # unversioned: not pinned
+
+
+def test_pages_are_compressed_and_private_pages_are_not_stored(client, user):
+    response = client.get("/", headers={"Accept-Encoding": "gzip"})
+    import gzip
+    assert response.headers["Content-Encoding"] == "gzip" and b"Welcome back" in gzip.decompress(response.data)
+    assert response.headers["Cache-Control"] == "no-store" and "Accept-Encoding" in response.headers["Vary"]
+    for header in ("Permissions-Policy", "Cross-Origin-Opener-Policy", "Content-Security-Policy", "X-Frame-Options"):
+        assert header in response.headers
+    assert "script-src 'self'" in response.headers["Content-Security-Policy"]
+
+
+def test_template_labels_with_punctuation_still_match(client, user, aws):
+    add_template(client, field_labels_0="Policy No.:, Ref #", field_labels_1="Insured:")
+    stored = aws.users.items[user["email"]]["templates"][0]["fields"]
+    assert stored[0]["labels"] == ["Policy No.", "Ref #"] and stored[1]["labels"] == ["Insured"]
+    upload(client, b"POLICY SCHEDULE\nPolicy No.: PL-7\nInsured: Meera Joshi\n", "p.txt")
+    assert only_record(aws)["extracted_fields"]["Policy number"] == "PL-7"
+    aws.documents.items.clear()
+    upload(client, b"POLICY SCHEDULE\nRef # PL-9\nInsured: Meera Joshi\n", "p2.txt")
+    assert only_record(aws)["extracted_fields"]["Policy number"] == "PL-9"

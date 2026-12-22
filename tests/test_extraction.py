@@ -392,3 +392,23 @@ def test_blurred_scan_is_cleaned_up_before_reading():
     out = io.BytesIO(); blurred.save(out, "PNG")
     result = process(out.getvalue(), "blurry.png", "Receipt")
     assert result["values"]["Receipt number"] == "MF-90412" and result["values"]["Total"] == "$43.20"
+
+
+# ------------------------------------------------------------ resource limits
+
+def test_oversized_pdf_pages_are_rendered_at_a_safe_size():
+    import pymupdf
+    pdf = pymupdf.open(); page = pdf.new_page(width=14400, height=14400)  # a 200 inch square page
+    page.insert_text((200, 400), "Invoice Number: BIG-1", fontsize=200)
+    data = pdf.tobytes()
+    pix = extraction._render_page(pymupdf.open(stream=data, filetype="pdf")[0], zoom=2)
+    assert pix.width * pix.height <= 12_500_000
+    preview = extraction.render_preview(data, "pdf")
+    with Image.open(io.BytesIO(preview)) as image:
+        assert image.width * image.height <= 4_200_000
+
+
+def test_labels_ending_in_punctuation_match():
+    assert extraction._label_text(["Ref #: AB-1"], ["Ref #"]) == "AB-1"
+    assert extraction._label_id(["Policy No. PL-7"], ["Policy No."]) == "PL-7"
+    assert extraction._label_text(["Totally unrelated: x"], ["Total"]) == ""  # word labels still need a boundary

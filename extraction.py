@@ -200,6 +200,13 @@ def _ocr_once(image: Image.Image) -> tuple[str, int, int]:
     return "\n".join(out).strip(), round(sum(scores) / len(scores)) if scores else 0, len(scores)
 
 
+def _render_page(page, zoom: float, max_pixels: int = 12_000_000):
+    """Rasterise a PDF page, shrinking oversized pages so one file cannot exhaust the server's memory."""
+    area = max(1.0, page.rect.width * page.rect.height)
+    zoom = min(zoom, (max_pixels / area) ** 0.5)
+    return page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+
+
 def extract(data: bytes, filename: str) -> tuple[str, str, int | None]:
     """Return (text, method, ocr_confidence). ocr_confidence is None when no OCR was needed."""
     suffix = Path(filename).suffix.lower().lstrip(".")
@@ -211,7 +218,7 @@ def extract(data: bytes, filename: str) -> tuple[str, str, int | None]:
                 if not text:
                     if len(ocr_scores) >= MAX_OCR_PAGES:
                         raise UploadError(f"This PDF has more than {MAX_OCR_PAGES} scanned pages. Split it and upload the parts.")
-                    pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+                    pix = _render_page(page, zoom=2)
                     text, score = ocr_image(pix.tobytes("png"))
                     if text:
                         ocr_scores.append(score)
@@ -243,7 +250,7 @@ def render_preview(data: bytes, file_type: str) -> bytes | None:
         with fitz.open(stream=data, filetype="pdf") as pdf:
             if pdf.needs_pass or pdf.page_count == 0:
                 return None
-            return pdf[0].get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False).tobytes("png")
+            return _render_page(pdf[0], zoom=1.5, max_pixels=4_000_000).tobytes("png")
     if file_type in IMAGE_SUFFIXES:
         with Image.open(io.BytesIO(data)) as image:
             image = image.convert("RGB")
@@ -310,6 +317,12 @@ _CURRENCY_CODES = r"USD|EUR|GBP|INR|CAD|AUD|JPY|SGD|AED"
 LABELLED, PATTERN, POSITION, GUESS = 90, 60, 75, 30
 
 
+def _label_pattern(label: str) -> str:
+    """The label as a regex. A word boundary is only required after labels that end in a letter or digit,
+    so labels such as "Ref #" or "Policy No." still match."""
+    return re.escape(label) + (r"\b" if label[-1:].isalnum() else "")
+
+
 def _lines(text: str) -> list[str]:
     return [line.strip() for line in text.splitlines() if line.strip()]
 
@@ -317,7 +330,7 @@ def _lines(text: str) -> list[str]:
 def _label_rest(line: str, labels: list[str]) -> str | None:
     """If the line starts with one of the labels, return what follows it."""
     for label in sorted(labels, key=len, reverse=True):
-        match = re.match(rf"\s*{re.escape(label)}\b\s*(.*)$", line, re.I)
+        match = re.match(rf"\s*{_label_pattern(label)}\s*(.*)$", line, re.I)
         if match:
             rest = match.group(1)
             separated = re.match(r"(?:no\.?|number|#)?\s*[:#=\-–|]+\s*(.*)$", rest, re.I)
@@ -340,7 +353,7 @@ def _label_text(lines: list[str], labels: list[str]) -> str:
 def _label_date(lines: list[str], labels: list[str]) -> str:
     for line in lines:
         for label in sorted(labels, key=len, reverse=True):
-            if re.match(rf"\s*{re.escape(label)}\b", line, re.I):
+            if re.match(rf"\s*{_label_pattern(label)}", line, re.I):
                 match = DATE_RE.search(line)
                 if match:
                     return match.group(0)
@@ -351,7 +364,7 @@ def _label_amount(lines: list[str], labels: list[str]) -> str:
     """The last amount on the first line that starts with a label (so 'Tax (18%): 180.00' gives 180.00)."""
     for line in lines:
         for label in sorted(labels, key=len, reverse=True):
-            if re.match(rf"\s*{re.escape(label)}\b", line, re.I):
+            if re.match(rf"\s*{_label_pattern(label)}", line, re.I):
                 if re.match(r"\s*(?:id|no\b|number|reg|#|invoice|payer|code)", line[len(label):], re.I):
                     continue  # "Tax ID: 12-345", "Tax Invoice" are not amounts
                 found = [m.group(0).strip() for m in AMOUNT_RE.finditer(line[len(label):]) if re.search(r"\d", m.group(0))]
@@ -364,7 +377,7 @@ def _label_amount(lines: list[str], labels: list[str]) -> str:
 def _label_id(lines: list[str], labels: list[str]) -> str:
     for line in lines:
         for label in sorted(labels, key=len, reverse=True):
-            match = re.match(rf"\s*{re.escape(label)}\b\.?\s*(?:no\.?|number|num|#)?\s*[:#=\-–]*\s*([A-Za-z0-9][A-Za-z0-9/_-]*)", line, re.I)
+            match = re.match(rf"\s*{_label_pattern(label)}\.?\s*(?:no\.?|number|num|#)?\s*[:#=\-–]*\s*([A-Za-z0-9][A-Za-z0-9/_-]*)", line, re.I)
             if match and re.search(r"\d", match.group(1)):
                 return match.group(1).upper()
     return ""

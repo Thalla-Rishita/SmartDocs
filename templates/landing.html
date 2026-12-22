@@ -1,54 +1,133 @@
 {% extends 'base.html' %}
 {% block title %}SmartDocs · Document extraction with human review{% endblock %}
 {% block content %}
-<section class="hero">
+{% macro invoice(scan=false) %}
+<div class="sheet s1">
+  <b>Invoice</b>
+  <div class="meta">Kavya Print Works · Pune</div>
+  <div class="row"><span>Invoice no</span><span class="hl" data-n="0">KPW-7781</span></div>
+  <div class="row"><span>Date</span><span class="hl" data-n="1">21 Nov 2026</span></div>
+  <div class="row"><span>Bill to</span><span>Lotus School</span></div>
+  <div class="gap"></div>
+  <div class="row"><span>Letterheads × 500</span><span>7,500.00</span></div>
+  <div class="row"><span>Envelopes × 300</span><span>4,500.00</span></div>
+  <div class="gap"></div>
+  <div class="row"><span>Subtotal</span><span>12,000.00</span></div>
+  <div class="row"><span>GST 18%</span><span>2,160.00</span></div>
+  <div class="row total"><span>Total</span><span class="hl" data-n="2">Rs. 14,160.00</span></div>
+  {% if scan %}<div class="beam"></div>{% endif %}
+</div>
+{% endmacro %}
+{% macro blank(extra) %}
+<div class="sheet {{ extra }}">
+  <b>Receipt</b>
+  <div class="meta">Sunrise Pharmacy</div>
+  <span class="bar-line w1"></span><span class="bar-line w2"></span><span class="bar-line w3"></span>
+  <div class="gap"></div>
+  <span class="bar-line w2"></span><span class="bar-line w1"></span>
+</div>
+{% endmacro %}
+
+<section class="fx-hero" data-hero>
   <div>
-    <p class="eyebrow">Document extraction with human review</p>
-    <h1>Read every document. Review only the doubtful ones.</h1>
-    <p class="lead">SmartDocs pulls the key fields out of invoices, receipts and forms, checks them, and scores how sure it is. Confident documents are accepted automatically. The rest come to you with the reasons listed.</p>
+    <p class="fx-kicker">Document extraction with human review</p>
+    <h1>
+      <span class="w">Read</span> <span class="w">every</span> <span class="w">document.</span>
+      <em><span class="w">Review</span> <span class="w">only</span> <span class="w">the</span> <span class="w">doubtful</span> <span class="w">ones.</span></em>
+    </h1>
+    <span class="sr-only">Review only the doubtful ones</span>
+    <p class="lead">SmartDocs pulls the key fields and line items out of invoices, receipts and forms, checks them, and scores how sure it is. Confident documents are accepted automatically. The rest come to you with the reasons listed.</p>
     <div class="actions">
-      <a class="btn btn-large" href="{{ url_for('signup') }}">Create a free account</a>
+      <a class="btn btn-large" href="{{ url_for('signup') }}" data-magnetic>Create a free account</a>
       <a class="btn btn-large btn-secondary" href="{{ url_for('login') }}">Log in</a>
     </div>
   </div>
-  <div class="hero-card" aria-label="Example of an extracted invoice">
-    <div class="hero-row"><span>invoice_scan.png</span><span class="pill auto-accepted">Auto-accepted</span></div>
-    <div class="hero-row"><span>Invoice number</span><b>KPW-7781</b></div>
-    <div class="hero-row"><span>Vendor</span><b>Kavya Print Works</b></div>
-    <div class="hero-row"><span>Total</span><b>Rs. 14,160.00</b></div>
-    <div class="hero-row"><span>Subtotal + tax = total</span><b>passed</b></div>
-    <div class="hero-row"><span>Overall confidence</span><b>88%</b></div>
+  <div class="scene" aria-hidden="true">
+    <div class="doc-stack">
+      {{ blank('s3') }}
+      {{ blank('s2') }}
+      {{ invoice(true) }}
+      <div class="tag left t1" data-n="0"><small>Invoice number · 90%</small>KPW-7781</div>
+      <div class="tag right t2" data-n="1"><small>Invoice date · 90%</small>21 Nov 2026</div>
+      <div class="tag left t3" data-n="2"><small>Total · 90%</small>Rs. 14,160.00</div>
+      <div class="tag right t4" data-n="3"><small>Decision</small>Auto-accepted</div>
+    </div>
+  </div>
+  <span class="scroll-hint" aria-hidden="true">Scroll</span>
+</section>
+
+<div class="marquee" aria-hidden="true">
+  <div>
+    {% for _ in range(2) %}
+    <span>Invoices</span><span>Receipts</span><span>Purchase orders</span><span>Application forms</span><span>Contracts</span><span>Scanned PDFs</span><span>Photos of paper</span><span>Word and Excel</span><span>Your own templates</span>
+    {% endfor %}
+  </div>
+</div>
+
+<section class="pipeline" data-pipeline data-step="0">
+  <div class="pipeline-sticky">
+    <div>
+      <p class="eyebrow">How it works</p>
+      <h2>From a file to a decision, while you scroll</h2>
+      <ol class="pipe-steps">
+        <li><b>01</b><h3>Upload</h3><p>Drop in one file or ten. Each is checked, fingerprinted and stored privately.</p></li>
+        <li><b>02</b><h3>Extract</h3><p>Text is read directly, or by OCR for scans. Blurred and sideways pages are cleaned up and rotated first.</p></li>
+        <li><b>03</b><h3>Check</h3><p>Every field is scored. Dates, totals, line items, duplicates and vendor history are all tested.</p></li>
+        <li><b>04</b><h3>Decide</h3><p>Clean, confident documents are auto-accepted. Anything doubtful waits for a person, with the reasons.</p></li>
+      </ol>
+    </div>
+    <div class="pipe-stage" aria-hidden="true">
+      <div class="pipe-doc">
+        {{ invoice(true) }}
+        <div class="tag left field f1" data-n="0"><small>Invoice number</small>KPW-7781</div>
+        <div class="tag left field f2" data-n="1"><small>Invoice date</small>21 Nov 2026</div>
+        <div class="tag left field f3" data-n="2"><small>Total</small>Rs. 14,160.00</div>
+        <div class="tag right check c1" data-n="0"><i>✓</i>Required fields present</div>
+        <div class="tag right check c2" data-n="1"><i>✓</i>Subtotal + tax = total</div>
+        <div class="tag right check c3" data-n="2"><i>✓</i>Line items add up</div>
+        <div class="tag right check c4" data-n="3"><i>✓</i>Not a duplicate</div>
+        <div class="stamp">Auto-accepted</div>
+      </div>
+    </div>
   </div>
 </section>
 
-<section class="section">
-  <h2>How a document moves through SmartDocs</h2>
-  <div class="grid grid-4 steps">
-    <div class="step"><h3>Upload</h3><p>PDF, image, Word, Excel, CSV or text. The file is checked, fingerprinted and stored privately.</p></div>
-    <div class="step"><h3>Extract</h3><p>Text is read directly where possible. Scans go through open-source OCR on the server.</p></div>
-    <div class="step"><h3>Check</h3><p>Every field is scored, and the document is tested for missing values, bad dates, totals that do not add up, and duplicates.</p></div>
-    <div class="step"><h3>Decide</h3><p>Clean, confident documents are auto-accepted. Anything doubtful waits for a person to approve or reject.</p></div>
+<section class="fx-section">
+  <p class="eyebrow">What you get</p>
+  <h2>Built for the person doing the checking</h2>
+  <p class="sub">Every screen is there to shorten the time between a document arriving and a decision you can trust.</p>
+  <div class="features">
+    {% for title, text in [
+      ('Confidence on every field', 'See which values were clearly labelled in the document and which were a best guess.'),
+      ('Reasons, not just flags', 'A document sent to review says why: low confidence, a total that does not match, a possible duplicate.'),
+      ('Side-by-side review', 'The original sits next to the fields. Click a field to see where its value came from.'),
+      ('Line items and totals', 'Item rows are read from invoices and receipts and checked against the subtotal and total.'),
+      ('Your own templates', 'Define a document type with your own fields and labels. It is extracted like the built-in ones.'),
+      ('It remembers vendors', 'Known vendors are trusted more. A first-time vendor or an unusually large total is held for review.'),
+      ('Spend at a glance', 'Totals by vendor and month from accepted documents, next to how the automatic review is performing.'),
+      ('Batch upload, bulk approve', 'Drop in up to ten files at once, then approve a whole set of documents in one click.'),
+      ('A full history', 'Every automatic decision and every human correction is recorded on the document.'),
+    ] %}
+    <div class="feature"><span class="num">{{ '%02d'|format(loop.index) }}</span><h3>{{ title }}</h3><p>{{ text }}</p></div>
+    {% endfor %}
   </div>
 </section>
 
-<section class="section">
-  <h2>What you get</h2>
-  <div class="grid grid-3">
-    <div class="card feature"><h3>Confidence on every field</h3><p>See at a glance which values were clearly labelled in the document and which were a best guess.</p></div>
-    <div class="card feature"><h3>Reasons, not just flags</h3><p>A document sent to review says why: low confidence, a total that does not match, a possible duplicate.</p></div>
-    <div class="card feature"><h3>Side-by-side review</h3><p>The original document sits next to the fields. Click a field to see where its value came from.</p></div>
-    <div class="card feature"><h3>A full history</h3><p>Every automatic decision and every human correction is recorded on the document.</p></div>
-    <div class="card feature"><h3>Line items and totals</h3><p>Item rows are read from invoices and receipts and checked against the subtotal and total.</p></div>
-    <div class="card feature"><h3>Your own templates</h3><p>Define a document type with your own fields and labels, and SmartDocs extracts it like the built-in ones.</p></div>
-    <div class="card feature"><h3>It remembers vendors</h3><p>Known vendors are trusted more. A first-time vendor or an unusually large total is held for review.</p></div>
-    <div class="card feature"><h3>Spend at a glance</h3><p>Totals by vendor and month from accepted documents, next to how the automatic review is performing.</p></div>
-    <div class="card feature"><h3>Batch upload, bulk approve</h3><p>Drop in up to ten files at once, then approve a whole set of documents in one click.</p></div>
+<section class="fx-section">
+  <p class="eyebrow">In numbers</p>
+  <div class="numbers">
+    <div><div class="n">9</div><p>file formats read</p></div>
+    <div><div class="n">11</div><p>built-in document types</p></div>
+    <div><div class="n">12</div><p>automatic checks on every document</p></div>
+    <div><div class="n">{% if accuracy %}{{ accuracy['precision']|round|int }}%{% else %}0{% endif %}</div><p>{% if accuracy %}field precision on {{ accuracy['samples'] }} synthetic samples; real documents will score lower{% else %}paid AI services used{% endif %}</p></div>
   </div>
 </section>
 
-<section class="section cta">
-  <h2>Try it with one document</h2>
-  <p>Create an account, upload an invoice or a receipt, and see what the automatic review makes of it.</p>
-  <a class="btn btn-large" href="{{ url_for('signup') }}">Get started</a>
+<section class="fx-cta">
+  <h2>Try it with <em>one</em> document.</h2>
+  <div>
+    <p>Create an account, upload an invoice or a receipt, and see what the automatic review makes of it.</p>
+    <a class="btn btn-large" href="{{ url_for('signup') }}" data-magnetic>Get started</a>
+  </div>
 </section>
 {% endblock %}
