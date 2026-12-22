@@ -26,9 +26,25 @@ DDB_USERS_TABLE = os.environ.get("SMARTDOCS_USERS_TABLE", "SmartDocsUsers")
 
 session = boto3.Session(region_name=AWS_REGION)
 s3 = session.client("s3")
+textract = session.client("textract")
 dynamodb = session.resource("dynamodb")
 documents_table = dynamodb.Table(DDB_TABLE)
 users_table = dynamodb.Table(DDB_USERS_TABLE)
+
+
+def detect_document_text(image_bytes: bytes) -> str:
+    """Recognize text in one image/page using Amazon Textract."""
+    if not image_bytes:
+        return ""
+    try:
+        response = textract.detect_document_text(Document={"Bytes": image_bytes})
+        return "\n".join(
+            block["Text"]
+            for block in response.get("Blocks", [])
+            if block.get("BlockType") == "LINE" and block.get("Text")
+        )
+    except (ClientError, BotoCoreError) as exc:
+        raise RuntimeError(f"Amazon Textract could not read this page: {exc}") from exc
 
 
 def create_user(email: str, name: str, password_hash: str) -> str:

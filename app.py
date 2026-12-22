@@ -9,7 +9,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import fitz
-import pytesseract
 from flask import Flask, Response, flash, redirect, render_template, request, url_for, session
 from PIL import Image
 from docx import Document
@@ -47,12 +46,6 @@ app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024
 def from_json(value):
     return json.loads(value)
 
-if os.name == "nt":
-    tess = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
-    if tess.exists():
-        pytesseract.pytesseract.tesseract_cmd = str(tess)
-
-
 def login_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
@@ -72,9 +65,9 @@ def extract(data: bytes, filename: str) -> tuple[str, str]:
                 text = page.get_text().strip()
                 if not text:
                     pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
-                    text = pytesseract.image_to_string(Image.open(io.BytesIO(pix.tobytes("png")))).strip()
+                    text = app_aws.detect_document_text(pix.tobytes("png")).strip()
                 pages.append(text)
-        return "\n\n".join(pages), "PDF text with OCR fallback"
+        return "\n\n".join(pages), "PDF text with Amazon Textract OCR fallback"
     if suffix == ".docx":
         doc = Document(io.BytesIO(data))
         return "\n".join(p.text for p in doc.paragraphs if p.text.strip()), "Word document text"
@@ -87,7 +80,11 @@ def extract(data: bytes, filename: str) -> tuple[str, str]:
         return data.decode("utf-8-sig", errors="replace"), "CSV table"
     if suffix == ".txt":
         return data.decode("utf-8-sig", errors="replace"), "Text file"
-    return pytesseract.image_to_string(Image.open(io.BytesIO(data))).strip(), "Tesseract OCR"
+    with Image.open(io.BytesIO(data)) as image:
+        image = image.convert("RGB")
+        image_bytes = io.BytesIO()
+        image.save(image_bytes, format="PNG")
+    return app_aws.detect_document_text(image_bytes.getvalue()).strip(), "Amazon Textract OCR"
 
 
 def parse_fields(text: str, document_type: str = "Invoice") -> tuple[dict[str, str], dict[str, int]]:
