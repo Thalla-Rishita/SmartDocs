@@ -1,8 +1,88 @@
-# SmartDocs
+<h1 align="center">SmartDocs</h1>
 
-**Semi-structured document entity extraction with a human-review pipeline.** SmartDocs reads invoices, receipts, forms and other documents, extracts key fields locally with open-source OCR and rules, scores how confident it is, and sends only the doubtful documents to a person.
+<p align="center">
+  <strong>Semi-structured document entity extraction with a human-review pipeline.</strong><br>
+  Reads invoices, receipts and forms, scores how sure it is, and sends only the doubtful ones to a person.
+</p>
 
-It runs on four AWS services: **EC2** (the app), **S3** (original files), **DynamoDB** (records and accounts) and **IAM** (the instance role). OCR and parsing are local; no paid AI or OCR service is used.
+<p align="center">
+  <a href="https://github.com/Thalla-Rishita/SmartDocs/actions/workflows/tests.yml"><img src="https://github.com/Thalla-Rishita/SmartDocs/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
+  <img src="https://img.shields.io/badge/python-3.10%2B-1d5c40" alt="Python 3.10 or later">
+  <img src="https://img.shields.io/badge/Flask-3-1d5c40" alt="Flask 3">
+  <img src="https://img.shields.io/badge/OCR-Tesseract-1d5c40" alt="Tesseract OCR">
+  <img src="https://img.shields.io/badge/AWS-EC2%20%C2%B7%20S3%20%C2%B7%20DynamoDB%20%C2%B7%20IAM-1d5c40" alt="AWS: EC2, S3, DynamoDB, IAM">
+</p>
+
+![SmartDocs landing page](docs/screenshots/landing.png)
+
+## Contents
+
+- [Overview](#overview)
+- [Screenshots](#screenshots)
+- [How it works](#how-it-works)
+- [Architecture](#architecture)
+- [Project objectives](#project-objectives)
+- [Supported documents](#supported-documents)
+- [Custom templates](#custom-templates)
+- [Extraction accuracy](#extraction-accuracy)
+- [Getting started](#getting-started)
+- [Tests](#tests)
+- [Deploy on EC2](#deploy-on-ec2)
+- [Security](#security)
+- [Project structure](#project-structure)
+- [Limitations](#limitations)
+
+## Overview
+
+SmartDocs is a Flask web app. You upload documents; it extracts the key fields and line items on the server with open-source OCR and rules, gives every field a confidence score, and runs a set of checks. Documents that pass are accepted automatically. The rest go to a review queue with the reasons listed, where a person corrects and approves them.
+
+It uses four AWS services: **EC2** runs the app, **S3** keeps the original files, **DynamoDB** keeps the records and accounts, and **IAM** provides the instance role. OCR and parsing are local, so no paid AI or OCR service is involved.
+
+**Highlights**
+
+- Batch upload of PDFs, scans, Word, Excel, CSV and text files, validated by content
+- Local Tesseract OCR that retries blurred, sideways and upside-down scans
+- Per-field confidence, line items, and checks such as subtotal + tax = total
+- A confidence gate with a threshold each reviewer can set
+- Vendor memory and duplicate detection
+- Custom templates for your own document types
+- A review workspace with keyboard shortcuts, bulk actions and full history
+- CSV and JSON export
+- Field-level precision and recall measured against labelled samples
+
+## Screenshots
+
+### Overview page
+
+Totals, how the automatic review decided, why documents needed review, which fields reviewers correct most, and spend by vendor and month.
+
+![Overview page](docs/screenshots/overview.png)
+
+### Documents page
+
+Drag-and-drop upload, status tabs with counts, search, bulk approve and reject, and export.
+
+![Documents page](docs/screenshots/documents.png)
+
+### Review workspace
+
+The document beside its extracted fields, each with a confidence score. Click a field to find it in the text. Shortcuts: `A` approve, `R` reject, `S` save, `N` next.
+
+![Review workspace](docs/screenshots/review.png)
+
+### Dark theme
+
+A document held for review, with the reason shown and the low-confidence field marked.
+
+![Review workspace in the dark theme](docs/screenshots/review-dark.png)
+
+### Settings
+
+Profile, personal review threshold (50 to 95%), password, theme, data export and custom templates.
+
+![Settings page](docs/screenshots/settings.png)
+
+The look is paper and ink with one green accent: a serif for headings, monospaced figures, and light and dark themes. Pages work without JavaScript, and every animation switches off when the visitor's system asks for reduced motion.
 
 ## How it works
 
@@ -16,21 +96,35 @@ It runs on four AWS services: **EC2** (the app), **S3** (original files), **Dyna
 8. **Review.** A person corrects the fields and marks the document **Approved** or **Rejected**, one at a time or several at once. Every decision, automatic or human, is kept in the record's history.
 9. **Export.** Search the documents and download everything as CSV or JSON (JSON includes the line items).
 
-## The site
+## Architecture
 
-| Screen | What it is for |
+```mermaid
+flowchart LR
+    U([Browser]) -->|HTTP :5000| G[gunicorn + Flask<br>app.py]
+    subgraph EC2[EC2 instance · Ubuntu]
+        G --> X[extraction.py<br>validate · OCR · classify · parse · check · gate]
+        X --> T[Tesseract OCR<br>PyMuPDF · python-docx · openpyxl]
+        G --> A[app_aws.py]
+    end
+    A -->|original files| S3[(S3 bucket)]
+    A -->|records · accounts| D[(DynamoDB)]
+    IAM{IAM instance role} -.->|least-privilege credentials| A
+```
+
+- `extraction.py` holds all intake logic and has no Flask or AWS code, so it is tested on its own.
+- `app_aws.py` is the only module that talks to AWS.
+- The instance role is limited to object read, write and delete under `tenants/*` in the bucket, and item operations on the two tables.
+
+## Project objectives
+
+| Objective | Where it is met |
 | --- | --- |
-| Landing | Explains the product to visitors who are not logged in |
-| Overview | Totals; how the automatic review decided and why documents needed review; which fields reviewers correct most; spend by vendor and by month from accepted documents; extraction accuracy on the labelled samples; recent documents |
-| Documents | Drag-and-drop upload (single or batch), status tabs with counts, search, pagination, bulk approve and reject, CSV and JSON export |
-| Review workspace | The document beside its fields, confidence colours, click a field to find it in the text, line items, keyboard shortcuts (`A` approve, `R` reject, `S` save, `N` next), re-extract as another type, download or delete the original, full history |
-| Settings | Name, password, personal review threshold (50 to 95%), light or dark theme, data export, and custom templates |
-
-The look is paper and ink with one green accent: a serif for headings, monospaced figures, light (paper) and dark (ink) themes. Motion follows the same idea: a 3D stack of paper on the landing page that leans toward the pointer and fans apart on scroll, a pipeline section driven by scroll position, highlighter marks and a scan line, an ink stamp when a document is decided, charts and counters that animate in. All of it is optional: pages work without JavaScript, and every animation switches off when the visitor's system asks for reduced motion.
-
-## Custom templates
-
-In Settings you can define your own document type: give it a name, optional keywords for auto-detection, and up to eight fields. For each field you list the labels that appear before its value in the document (for example `Policy No, Policy number`), choose whether it is text, a date, an amount or a number, and say whether it is required. SmartDocs then extracts, checks and gates documents of that type like the built-in ones. Templates are private to the account that created them.
+| Define document templates and field schemas | Built-in schemas for each document type in `extraction.py`, plus custom templates in Settings |
+| Validate uploads and store tracking metadata in S3 and DynamoDB | Content-based validation, SHA-256 checksum and size; file in S3, record in DynamoDB |
+| Extract text with local open-source OCR and PDF parsing | Tesseract, PyMuPDF, python-docx, openpyxl |
+| Extract entities with regular expressions and local rules | Labelled, positional and pattern rules with a confidence score per field |
+| Route low-confidence or incomplete extractions to human review | The confidence gate, the checks and the review workspace |
+| Evaluate field-level precision and recall against ground truth | `evaluate.py` and `samples/ground_truth.json`, run on every push |
 
 ## Supported documents
 
@@ -45,6 +139,10 @@ Invoice, receipt, purchase order, contract, resume / CV, application form, essay
 | CSV, TXT | Plain text |
 
 An upload is limited to 10 files and 25 MB in total, each document to about 300 KB of extracted text, and each account to 500 documents.
+
+## Custom templates
+
+In Settings you can define your own document type: give it a name, optional keywords for auto-detection, and up to eight fields. For each field you list the labels that appear before its value in the document (for example `Policy No, Policy number`), choose whether it is text, a date, an amount or a number, and say whether it is required. SmartDocs then extracts, checks and gates documents of that type like the built-in ones. Templates are private to the account that created them.
 
 ## Extraction accuracy
 
@@ -64,7 +162,7 @@ An upload is limited to 10 files and 25 MB in total, each document to about 300 
 
 **Read these numbers with care.** The samples are synthetic and the rules were developed against them, so a perfect field score here shows the pipeline works end to end, not how it will do on documents it has never seen. Real documents with unfamiliar layouts will score lower, which is what the confidence gate and the review queue are for. Regenerate the samples with `python samples/make_samples.py`.
 
-## Run locally
+## Getting started
 
 Requirements: Python 3.10 or later, [Tesseract OCR](https://github.com/tesseract-ocr/tesseract) (Ubuntu: `sudo apt install tesseract-ocr`; Windows: the UB Mannheim installer; set `TESSERACT_CMD` if it is not on `PATH`), and AWS credentials for the bucket and tables.
 
@@ -101,7 +199,7 @@ pytest
 
 The tests use in-memory stand-ins for S3 and DynamoDB, so they never touch AWS. OCR tests are skipped when Tesseract is not installed. GitHub Actions runs the tests and the evaluation on every push (`.github/workflows/tests.yml`).
 
-## Deploy on EC2 (Ubuntu)
+## Deploy on EC2
 
 Assumes an Ubuntu instance with the SmartDocs instance role attached and port 5000 open in its security group.
 
@@ -146,6 +244,7 @@ SmartDocs/
 ├── samples/            # synthetic labelled documents, their generator and the saved evaluation summary
 ├── tests/              # pytest suite with in-memory AWS stand-ins
 ├── deploy/             # systemd unit and environment file example
+├── docs/screenshots/   # the images in this README
 ├── templates/          # one template per page
 ├── static/             # style.css (layout), fx.css (paper-and-ink look and motion), app.js, fx.js, theme.js
 └── requirements.txt, requirements-dev.txt

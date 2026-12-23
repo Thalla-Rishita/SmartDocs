@@ -10,7 +10,7 @@
   <div class="actions">
     {% if item.get('s3_key') %}<a class="btn btn-secondary" href="{{ url_for('download', record_id=item['id']) }}">Download original</a>{% endif %}
     <a class="btn btn-danger" href="{{ url_for('delete', record_id=item['id']) }}">Delete</a>
-    {% if next_id %}<a class="btn" href="{{ url_for('record', record_id=next_id) }}" data-shortcut="n">Next to review ({{ waiting }}) →</a>{% endif %}
+    {% if next_id %}<a class="btn" href="{{ url_for('record', record_id=next_id) }}" data-shortcut="n">Next to review ({{ waiting }})</a>{% endif %}
   </div>
 </div>
 
