@@ -120,6 +120,8 @@ kbd { font: 600 11px var(--mono); background: var(--surface-2); border: 1px soli
 .grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .stack > * + * { margin-top: 18px; }
 .back { font-size: 13px; display: inline-block; margin-bottom: 14px; }
+.review-nav { display: flex; flex-wrap: wrap; gap: 18px; }
+.review-footer-nav { display: flex; justify-content: flex-start; margin: 28px 0 10px; }
 
 /* ---------- messages ---------- */
 .toasts { position: fixed; right: 20px; bottom: 20px; z-index: 40; display: grid; gap: 10px; max-width: min(420px, calc(100vw - 40px)); }

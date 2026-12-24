@@ -225,9 +225,9 @@ def signup():
             flash("Password must be at least 8 characters.", "error")
             return render_template("signup.html")
         try:
-            user_id = app_aws.create_user(email, name, generate_password_hash(password))
-            start_session(user_id, name, email)
-            return redirect(url_for("index"))
+            app_aws.create_user(email, name, generate_password_hash(password))
+            flash("Account created. Log in to continue.", "success")
+            return redirect(url_for("login", email=email))
         except (ValueError, RuntimeError) as exc:
             flash(str(exc), "error")
     return render_template("signup.html")

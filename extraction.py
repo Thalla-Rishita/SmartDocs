@@ -829,6 +829,8 @@ def process(data: bytes, filename: str, document_type: str = AUTO_DETECT, existi
     template = find_template(document_type, templates)
     values, confidence = parse_fields(text, document_type, ocr_confidence, template)
     issues = run_checks(document_type, values, existing, skip_key=skip_key, template=template)
+    if ocr_confidence is not None:
+        issues.append("OCR results must be checked against the original document")
     line_items: list[dict[str, str]] = []
     if document_type in LINE_ITEM_TYPES and not template:
         line_items, problem = extract_line_items(text, values)

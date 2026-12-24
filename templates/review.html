@@ -1,7 +1,10 @@
 {% extends 'base.html' %}
 {% block title %}Review {{ item['filename'] }} · SmartDocs{% endblock %}
 {% block content %}
-<a class="back" href="{{ url_for('queue') }}">← Documents</a>
+<div class="review-nav">
+  <a class="back" href="{{ url_for('index') }}">← Main interface</a>
+  <a class="back" href="{{ url_for('queue') }}">Documents</a>
+</div>
 <div class="pagehead">
   <div>
     <p class="eyebrow">{{ item['document_type'] }}{% if item.get('type_detected') %} · type detected automatically{% endif %}</p>
@@ -20,6 +23,11 @@
   {% if item.get('ocr_confidence') is not none %}<span>OCR quality <b>{{ item['ocr_confidence']|int }}%</b></span>{% endif %}
   {% if item.get('extraction_method') %}<span>Read as <b>{{ item['extraction_method'] }}</b></span>{% endif %}
   {% if item.get('vendor_known') %}<span class="known">Vendor seen on earlier accepted documents</span>{% endif %}
+</div>
+
+<div class="notice">
+  <b>Verify the extraction before approving</b>
+  <p class="small">OCR and automated field suggestions can miss or misread details. Compare the original document with the extracted text and fields, then correct anything that is wrong.</p>
 </div>
 
 {% if item['review_reasons'] %}
@@ -123,5 +131,8 @@
     </section>
     {% endif %}
   </div>
+</div>
+<div class="review-footer-nav">
+  <a class="btn btn-secondary" href="{{ url_for('index') }}">← Back to main interface</a>
 </div>
 {% endblock %}
