@@ -1,2 +1,138 @@
-{% extends 'base.html' %}{% block title %}Review {{ filename }}{% endblock %}{% block content %}<a class="back" href="{{ url_for('queue') }}">← Review queue</a><div class="pagehead"><p class="eyebrow">{{ document_type|upper }}</p><h1>Review document</h1><p>{{ filename }} · {{ method }}</p></div>{% if issues %}<div class="notice"><b>Needs attention</b><ul>{% for issue in issues %}<li>{{ issue }}</li>{% endfor %}</ul></div>{% endif %}<div class="review-grid"><section class="card"><h2>Extracted text</h2><pre>{{ source_text }}</pre></section><section class="card"><h2>Suggested fields</h2><p class="muted">Suggestions are heuristic. Confirm or edit them before saving.</p><form method="post" action="{{ url_for('save') if new_record else url_for('update', record_id=item['id']) }}"><input type="hidden" name="field_names" value='{{ fields|tojson }}'><input type="hidden" name="document_type" value="{{ document_type }}">{% if new_record %}<input type="hidden" name="filename" value="{{ filename }}"><input type="hidden" name="source_text" value="{{ source_text }}"><input type="hidden" name="s3_key" value="{{ s3_key }}">{% endif %}{% for field in fields %}<label>{{ field }}{% if confidence.get(field) is not none and field in confidence %}<small class="score">{{ confidence[field] }}% rule score</small>{% endif %}<input name="field_{{ loop.index0 }}" value="{{ values.get(field, '') }}"></label>{% endfor %}<label>Reviewer notes<textarea name="notes">{{ item['notes'] if item else '' }}</textarea></label><label>Decision<select name="status">{% for state in ['Pending','Approved','Rejected'] %}<option {{ 'selected' if item and item['status']==state else '' }}>{{ state }}</option>{% endfor %}</select></label><button>{{ 'Save review' if new_record else 'Update record' }}</button></form></section></div>{% endblock %}
+{% extends 'base.html' %}
+{% block title %}Review {{ item['filename'] }} · SmartDocs{% endblock %}
+{% block content %}
+<div class="review-nav">
+  <a class="back" href="{{ url_for('index') }}">← Main interface</a>
+  <a class="back" href="{{ url_for('queue') }}">Documents</a>
+</div>
+<div class="pagehead">
+  <div>
+    <p class="eyebrow">{{ item['document_type'] }}{% if item.get('type_detected') %} · type detected automatically{% endif %}</p>
+    <h1>{{ item['filename'] }}</h1>
+  </div>
+  <div class="actions">
+    {% if item.get('s3_key') %}<a class="btn btn-secondary" href="{{ url_for('download', record_id=item['id']) }}">Download original</a>{% endif %}
+    <a class="btn btn-danger" href="{{ url_for('delete', record_id=item['id']) }}">Delete</a>
+    {% if next_id %}<a class="btn" href="{{ url_for('record', record_id=next_id) }}" data-shortcut="n">Next to review ({{ waiting }})</a>{% endif %}
+  </div>
+</div>
 
+<div class="verdict">
+  <span class="pill {{ item['status']|lower|replace(' ', '-') }}">{{ item['status'] }}</span>
+  {% if item['overall_confidence'] is not none %}<span>Overall confidence <b>{{ item['overall_confidence'] }}%</b> (threshold {{ threshold }}%)</span>{% endif %}
+  {% if item.get('ocr_confidence') is not none %}<span>OCR quality <b>{{ item['ocr_confidence']|int }}%</b></span>{% endif %}
+  {% if item.get('extraction_method') %}<span>Read as <b>{{ item['extraction_method'] }}</b></span>{% endif %}
+  {% if item.get('vendor_known') %}<span class="known">Vendor seen on earlier accepted documents</span>{% endif %}
+</div>
+
+<div class="notice">
+  <b>Verify the extraction before approving</b>
+  <p class="small">OCR and automated field suggestions can miss or misread details. Compare the original document with the extracted text and fields, then correct anything that is wrong.</p>
+</div>
+
+{% if item['review_reasons'] %}
+<div class="notice">
+  <b>Needs a person to check</b>
+  <ul>{% for reason in item['review_reasons'] %}<li>{{ reason }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+
+<div class="review-grid" data-review>
+  <section class="card viewer">
+    <div class="viewer-tabs" role="tablist">
+      {% if has_preview %}<button type="button" role="tab" data-pane-tab="document" aria-selected="true">Document</button>{% endif %}
+      <button type="button" role="tab" data-pane-tab="text" aria-selected="{{ 'false' if has_preview else 'true' }}">Extracted text</button>
+    </div>
+    {% if has_preview %}
+    <div class="pane" data-pane="document">
+      <img src="{{ url_for('preview', record_id=item['id']) }}" alt="Preview of {{ item['filename'] }}" loading="lazy">
+    </div>
+    {% endif %}
+    <div class="pane" data-pane="text" {{ 'hidden' if has_preview }}>
+      <pre class="source">{{ item.get('source_text', '') }}</pre>
+    </div>
+  </section>
+
+  <div class="stack">
+    <section class="card">
+      <div class="card-head">
+        <h2>Extracted fields</h2>
+        <span class="small muted">Click a field to find it in the text</span>
+      </div>
+      <form method="post" action="{{ url_for('update', record_id=item['id']) }}" id="review-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {% for field in fields %}
+        {% set score = item['confidence'].get(field) %}
+        {% set level = '' if score is none else 'low' if score < 50 else 'mid' if score < threshold else 'ok' %}
+        <div class="field-row {{ level }}">
+          <div class="top-line">
+            <label for="f{{ loop.index0 }}">{{ field }}</label>
+            {% if score is not none %}<span class="score {{ level }}">{{ score }}% confidence</span>{% endif %}
+          </div>
+          <input id="f{{ loop.index0 }}" name="field_{{ loop.index0 }}" value="{{ values.get(field, '') }}" data-field-input autocomplete="off">
+        </div>
+        {% endfor %}
+        <div class="field">
+          <label>Reviewer notes<textarea name="notes">{{ item['notes'] }}</textarea></label>
+        </div>
+        <div class="decision">
+          <button name="status" value="Approved" data-shortcut="a">Approve</button>
+          <button name="status" value="Rejected" class="btn-danger" data-shortcut="r">Reject</button>
+          <button name="status" value="Needs review" class="btn-secondary" data-shortcut="s">Save for later</button>
+        </div>
+        <div class="shortcuts">
+          <span><kbd>A</kbd> approve</span><span><kbd>R</kbd> reject</span><span><kbd>S</kbd> save</span>
+          {% if next_id %}<span><kbd>N</kbd> next</span>{% endif %}<span><kbd>Esc</kbd> leave a field</span>
+        </div>
+      </form>
+    </section>
+
+    {% if item['line_items'] %}
+    <section class="card">
+      <div class="card-head"><h2>Line items</h2><span class="small muted">{{ item['line_items']|length }} found</span></div>
+      <div class="tablewrap">
+        <table class="compact">
+          <thead><tr><th>Description</th><th>Qty</th><th>Unit price</th><th>Amount</th></tr></thead>
+          <tbody>
+            {% for row in item['line_items'] %}
+            <tr><td>{{ row['description'] }}</td><td class="num">{{ row['quantity'] or '–' }}</td><td class="num">{{ row['unit_price'] or '–' }}</td><td class="num">{{ row['amount'] }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="small muted">Read from the item rows of the document and checked against the subtotal and total.</p>
+    </section>
+    {% endif %}
+
+    {% if item.get('s3_key') %}
+    <section class="card">
+      <h2>Wrong document type?</h2>
+      <p class="small muted">Re-read the stored original as another type. This replaces the fields above.</p>
+      <form method="post" action="{{ url_for('reprocess', record_id=item['id']) }}" class="retype">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <select name="document_type" aria-label="Document type">
+          {% for kind in doc_types %}<option {{ 'selected' if kind == item['document_type'] }}>{{ kind }}</option>{% endfor %}
+        </select>
+        <button class="btn-secondary">Re-extract</button>
+      </form>
+    </section>
+    {% endif %}
+
+    {% if item['history'] %}
+    <section class="card history">
+      <h2>Review history</h2>
+      <ol>
+        {% for entry in item['history']|reverse %}
+        <li><b>{{ entry['action'] }}</b> by {{ entry['by'] }} <span class="muted small">· {{ entry['at'][:16]|replace('T', ' ') }} UTC</span>
+          {% if entry['changes'] %}<ul>{% for change in entry['changes'] %}<li>{{ change }}</li>{% endfor %}</ul>{% endif %}
+        </li>
+        {% endfor %}
+      </ol>
+    </section>
+    {% endif %}
+  </div>
+</div>
+<div class="review-footer-nav">
+  <a class="btn btn-secondary" href="{{ url_for('index') }}">← Back to main interface</a>
+</div>
+{% endblock %}

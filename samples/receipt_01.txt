@@ -1,0 +1,7 @@
+Merchant: Green Leaf Grocery
+Receipt No: R-55120
+Date: 2026-12-02
+Subtotal: $18.40
+Tax: $1.47
+Total: $19.87
+Payment method: Visa

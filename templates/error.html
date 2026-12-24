@@ -1,0 +1,10 @@
+{% extends 'base.html' %}
+{% block title %}Something went wrong · SmartDocs{% endblock %}
+{% block content %}
+<section class="card auth">
+  <p class="eyebrow">{{ heading|default('Something went wrong') }}</p>
+  <h1>SmartDocs could not complete that</h1>
+  <p class="muted">{{ message }}</p>
+  <p class="switch"><a href="{{ url_for('index') }}">Back to the start</a></p>
+</section>
+{% endblock %}

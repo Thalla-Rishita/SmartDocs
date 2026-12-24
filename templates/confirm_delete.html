@@ -1,0 +1,14 @@
+{% extends 'base.html' %}
+{% block title %}Delete {{ item['filename'] }} · SmartDocs{% endblock %}
+{% block content %}
+<section class="card auth">
+  <p class="eyebrow">Delete document</p>
+  <h1>Delete {{ item['filename'] }}?</h1>
+  <p class="muted">This removes the record, its review history and the original file from storage. It cannot be undone.</p>
+  <form method="post" action="{{ url_for('delete', record_id=item['id']) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="btn-danger-solid">Delete permanently</button>
+  </form>
+  <p class="switch"><a href="{{ url_for('record', record_id=item['id']) }}">Cancel and go back</a></p>
+</section>
+{% endblock %}

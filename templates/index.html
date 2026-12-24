@@ -1,1 +1,165 @@
-{% extends 'base.html' %}{% block content %}<section class="hero"><div><p class="eyebrow">HUMAN-IN-THE-LOOP EXTRACTION</p><h1>Review many kinds<br>of documents.</h1><p class="sub">For companies and individuals: extract, review, and save information from documents and tables.</p></div><div class="stats">{% for name, count in counts.items() %}<div><strong>{{ count }}</strong><span>{{ name }}</span></div>{% endfor %}</div></section><section class="card upload"><h2>Start a document review</h2><form action="{{ url_for('upload') }}" method="post" enctype="multipart/form-data"><label>Document type<select name="document_type">{% for kind in doc_types %}<option>{{ kind }}</option>{% endfor %}</select></label><label>Choose PDF, image, Word, Excel, CSV, or text file<input type="file" name="document" accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.docx,.xlsx,.csv,.txt" required></label><button>Extract and review →</button></form><small>Scanned pages and images use local Tesseract OCR. Files are processed in memory.</small></section><section class="steps"><div><b>01</b><h3>Extract</h3><p>Read PDFs, scans, Word files, spreadsheets, CSVs, and text.</p></div><div><b>02</b><h3>Review</h3><p>Check document-specific suggested fields and correct them.</p></div><div><b>03</b><h3>Export</h3><p>Keep reviewed records in SQLite and export CSV or JSON.</p></div></section>{% endblock %}
+{% extends 'base.html' %}
+{% block title %}Overview · SmartDocs{% endblock %}
+{% block content %}
+{% set counts = stats['counts'] %}
+{% macro bars(items, tone, empty, money=false) %}
+  {% if items %}
+  {% set largest = items|map(attribute=1)|max %}
+  <div class="bars {{ 'wide-count' if money }}">
+    {% for name, count in items %}
+    <div class="bar-row">
+      <span class="name" title="{{ name }}">{{ name }}</span>
+      <svg class="bar {{ tone }}" viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true">
+        <rect class="track" width="100" height="10" rx="5"/>
+        <rect class="fill" width="{{ (100 * count / largest)|round(1) if largest else 0 }}" height="10" rx="5"/>
+      </svg>
+      <span class="count">{{ '{:,.2f}'.format(count) if money else count }}</span>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="muted small">{{ empty }}</p>
+  {% endif %}
+{% endmacro %}
+
+<div class="pagehead">
+  <div>
+    <p class="eyebrow">Overview</p>
+    <h1>Welcome back, {{ user_name }}</h1>
+    <p>{% if counts['Needs review'] %}{{ counts['Needs review'] }} document{{ 's' if counts['Needs review'] != 1 }} waiting for your decision.{% elif stats['total'] %}Nothing is waiting for review.{% else %}Upload your first document to see the automatic review at work.{% endif %}</p>
+  </div>
+  <div class="actions">
+    {% if counts['Needs review'] %}<a class="btn btn-secondary" href="{{ url_for('queue', status='Needs review') }}">Review now</a>{% endif %}
+    <a class="btn" href="{{ url_for('queue') }}">Upload documents</a>
+  </div>
+</div>
+
+<div class="grid grid-4">
+  <div class="card stat" data-stat="Total"><div class="label">Documents</div><div class="value">{{ stats['total'] }}</div><div class="sub">in your account</div></div>
+  <div class="card stat" data-stat="Needs review"><div class="label">Needs review</div><div class="value">{{ counts['Needs review'] }}</div><div class="sub">waiting for a person</div></div>
+  <div class="card stat" data-stat="Auto-accepted"><div class="label">Auto-accepted</div><div class="value">{{ counts['Auto-accepted'] }}</div><div class="sub">passed every check</div></div>
+  <div class="card stat" data-stat="Average confidence"><div class="label">Average confidence</div><div class="value">{% if stats['average_confidence'] is not none %}{{ stats['average_confidence'] }}%{% else %}–{% endif %}</div><div class="sub">across scored documents</div></div>
+</div>
+
+{% if not stats['total'] %}
+<section class="card">
+  <div class="empty">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/></svg>
+    <b>No documents yet</b>
+    <p>Upload an invoice, a receipt or a form. SmartDocs will extract the fields, check them, and tell you whether it needs your review.</p>
+    <a class="btn" href="{{ url_for('queue') }}">Upload documents</a>
+  </div>
+</section>
+{% else %}
+
+<h2 class="section-title">Automatic review</h2>
+<div class="grid grid-2">
+  <section class="card">
+    <div class="card-head"><h3>How documents were decided</h3><span class="small muted">threshold {{ threshold }}%</span></div>
+    <div class="donut-wrap">
+      {% set rate = stats['auto_rate'] if stats['auto_rate'] is not none else 0 %}
+      <svg class="donut" viewBox="0 0 120 120" role="img" aria-label="{{ rate }} percent of documents were accepted automatically">
+        <circle class="track" cx="60" cy="60" r="50" fill="none" stroke-width="14"/>
+        <circle class="arc" cx="60" cy="60" r="50" fill="none" stroke-width="14" stroke-linecap="round" pathLength="100" stroke-dasharray="{{ rate }} 100" transform="rotate(-90 60 60)"/>
+        <text x="60" y="67" text-anchor="middle">{{ rate }}%</text>
+      </svg>
+      <div class="legend">
+        <p class="muted small">Share of documents accepted without a person.</p>
+        <div><span><span class="pill auto-accepted">Auto-accepted</span></span><b>{{ counts['Auto-accepted'] }}</b></div>
+        <div><span><span class="pill needs-review">Needs review</span></span><b>{{ counts['Needs review'] }}</b></div>
+        <div><span><span class="pill approved">Approved</span></span><b>{{ counts['Approved'] }}</b></div>
+        <div><span><span class="pill rejected">Rejected</span></span><b>{{ counts['Rejected'] }}</b></div>
+      </div>
+    </div>
+    {% set gate = insights['gate'] %}
+    <p class="small muted gate-note" data-insight="changed" data-count="{{ gate['accepted_then_changed'] }}">
+      {% if gate['accepted_then_changed'] %}<b>{{ gate['accepted_then_changed'] }}</b> auto-accepted document{{ 's' if gate['accepted_then_changed'] != 1 }} later needed a correction. Consider a higher threshold in Settings.
+      {% else %}No auto-accepted document has needed a correction.{% endif %}
+      Of {{ gate['reviewed'] }} sent to a person: {{ gate['approved'] }} approved · {{ gate['rejected'] }} rejected · {{ gate['waiting'] }} waiting.
+    </p>
+  </section>
+  <section class="card">
+    <div class="card-head"><h3>Why documents needed review</h3></div>
+    {{ bars(insights['reasons'], 'amber', 'No document has been sent to review yet.') }}
+  </section>
+  <section class="card">
+    <div class="card-head"><h3>Fields reviewers corrected most</h3></div>
+    {{ bars(insights['corrections'], 'red', 'No field has been corrected by hand yet.') }}
+  </section>
+  <section class="card">
+    <div class="card-head"><h3>Confidence distribution</h3><span class="small muted">per document</span></div>
+    {% set largest = insights['buckets']|map(attribute=1)|max %}
+    <div class="bars">
+      {% for name, count in insights['buckets'] %}
+      <div class="bar-row">
+        <span class="name">{{ name }}</span>
+        <svg class="bar {{ 'red' if loop.index == 1 else 'amber' if loop.index == 2 else 'blue' if loop.index == 3 else '' }}" viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true">
+          <rect class="track" width="100" height="10" rx="5"/>
+          <rect class="fill" width="{{ (100 * count / largest)|round(1) if largest else 0 }}" height="10" rx="5"/>
+        </svg>
+        <span class="count">{{ count }}</span>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+</div>
+
+<h2 class="section-title">Spend from accepted documents</h2>
+{% if spend %}
+<div class="grid grid-3">
+  <div class="card stat" data-spend="total"><div class="label">Total ({{ spend['currency'] }})</div><div class="value">{{ '{:,.2f}'.format(spend['total']) }}</div><div class="sub">across {{ spend['documents'] }} accepted document{{ 's' if spend['documents'] != 1 }}</div></div>
+  <div class="card stat" data-spend="tax"><div class="label">Tax ({{ spend['currency'] }})</div><div class="value">{{ '{:,.2f}'.format(spend['tax']) }}</div><div class="sub">as stated on the documents</div></div>
+  <div class="card stat"><div class="label">Vendors</div><div class="value">{{ spend['vendors']|length }}</div><div class="sub">{% if spend['other_currencies'] %}other currencies not shown: {{ spend['other_currencies']|join(', ') }}{% else %}in this view{% endif %}</div></div>
+</div>
+<div class="grid grid-2">
+  <section class="card"><div class="card-head"><h3>By vendor</h3></div>{{ bars(spend['vendors'], '', '', true) }}</section>
+  <section class="card"><div class="card-head"><h3>By month</h3></div>{{ bars(spend['months'], 'blue', '', true) }}</section>
+</div>
+{% else %}
+<section class="card"><p class="muted small">Totals appear here once an invoice, receipt or purchase order has been auto-accepted or approved.</p></section>
+{% endif %}
+
+<div class="grid grid-2 top-gap">
+  <section class="card">
+    <div class="card-head"><h3>Documents by type</h3></div>
+    {{ bars(stats['by_type'], '', '') }}
+  </section>
+  <section class="card">
+    <div class="card-head"><h3>Extraction accuracy</h3>{% if accuracy %}<span class="small muted">{{ accuracy['samples'] }} labelled samples</span>{% endif %}</div>
+    {% if accuracy %}
+    <table class="compact">
+      <thead><tr><th>Document type</th><th>Precision</th><th>Recall</th></tr></thead>
+      <tbody>
+        {% for row in accuracy['by_type'] %}<tr><td>{{ row['type'] }}</td><td class="num">{{ row['precision'] }}%</td><td class="num">{{ row['recall'] }}%</td></tr>{% endfor %}
+        <tr><td><b>All fields</b></td><td class="num"><b>{{ accuracy['precision'] }}%</b></td><td class="num"><b>{{ accuracy['recall'] }}%</b></td></tr>
+        {% if accuracy.get('line_items') %}<tr><td>Line items</td><td class="num">{{ accuracy['line_items']['precision'] }}%</td><td class="num">{{ accuracy['line_items']['recall'] }}%</td></tr>{% endif %}
+      </tbody>
+    </table>
+    <p class="small muted">Measured on synthetic sample documents the rules were developed against, so real documents will score lower. {{ accuracy['auto_accepted'] }} of {{ accuracy['samples'] }} were auto-accepted, {{ accuracy['wrongly_accepted'] }} of them with a wrong field.</p>
+    {% else %}
+    <p class="muted small">Run <code>python evaluate.py --save</code> to measure precision and recall on the labelled samples.</p>
+    {% endif %}
+  </section>
+</div>
+
+<section class="card top-gap">
+  <div class="card-head"><h3>Recent documents</h3><a class="small" href="{{ url_for('queue') }}">View all →</a></div>
+  <div class="tablewrap">
+    <table>
+      <thead><tr><th>Document</th><th>Type</th><th>Confidence</th><th>Status</th><th></th></tr></thead>
+      <tbody>
+        {% for row in recent %}
+        <tr>
+          <td class="file">{{ row['filename'] }}</td>
+          <td>{{ row['document_type'] }}</td>
+          <td class="num">{% if row['overall_confidence'] is not none %}{{ row['overall_confidence'] }}%{% else %}–{% endif %}</td>
+          <td><span class="pill {{ row['status']|lower|replace(' ', '-') }}">{{ row['status'] }}</span></td>
+          <td><a href="{{ url_for('record', record_id=row['id']) }}">Open →</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+{% endblock %}
