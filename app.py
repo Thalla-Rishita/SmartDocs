@@ -227,7 +227,8 @@ def signup():
         try:
             app_aws.create_user(email, name, generate_password_hash(password))
             flash("Account created. Log in to continue.", "success")
-            return redirect(url_for("login", email=email))
+            session["signup_email"] = email  # pre-fills the login form; kept out of the URL
+            return redirect(url_for("login"))
         except (ValueError, RuntimeError) as exc:
             flash(str(exc), "error")
     return render_template("signup.html")
@@ -262,7 +263,7 @@ def login():
             lock = (now + timedelta(minutes=LOCKOUT_MINUTES)).isoformat(timespec="seconds") if failures >= MAX_FAILED_LOGINS else ""
             app_aws.set_login_failures(email, 0 if lock else failures, lock)
         flash("Email or password is incorrect.", "error")
-    return render_template("login.html")
+    return render_template("login.html", prefill_email=session.pop("signup_email", ""))
 
 
 @app.post("/logout")

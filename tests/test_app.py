@@ -50,8 +50,14 @@ def form_action(page):
 # ------------------------------------------------------------------ accounts
 
 def test_signup_logout_login(client, aws):
-    assert client.post("/signup", data={"name": "T", "email": "T@Example.com", "password": "password1"}).status_code == 302
+    response = client.post("/signup", data={"name": "T", "email": "T@Example.com", "password": "password1"})
+    assert response.status_code == 302 and response.headers["Location"].endswith("/login")  # no email in the URL
     assert "t@example.com" in aws.users.items
+    assert client.get("/queue").status_code == 302  # signing up does not log you in
+    page = client.get("/login").get_data(as_text=True)
+    assert "Account created. Log in to continue." in page and 'value="t@example.com"' in page
+    assert 'value="t@example.com"' not in client.get("/login").get_data(as_text=True)  # pre-filled once only
+    client.post("/login", data={"email": "t@example.com", "password": "password1"})
     client.post("/logout")
     assert client.get("/queue").status_code == 302
     assert b"Create a free account" in client.get("/").data  # visitors see the landing page
@@ -159,6 +165,7 @@ def test_users_cannot_see_each_others_records(client, user, aws):
     record_url = action.rsplit("/update", 1)[0]
     client.post("/logout")
     client.post("/signup", data={"name": "Other", "email": "other@example.com", "password": "password1"})
+    client.post("/login", data={"email": "other@example.com", "password": "password1"})
     assert b"Record not found" in client.get(record_url, follow_redirects=True).data
     assert b"Record not found" in client.post(action, data={"status": "Rejected"}, follow_redirects=True).data
     assert only_record(aws)["review_status"] == "Auto-accepted"
@@ -424,6 +431,7 @@ def test_cannot_preview_download_or_delete_another_users_document(client, user, 
     link = form_action(upload(client, INVOICE, "inv.txt").get_data(as_text=True)).rsplit("/update", 1)[0]
     client.post("/logout")
     client.post("/signup", data={"name": "Other", "email": "other@example.com", "password": "password1"})
+    client.post("/login", data={"email": "other@example.com", "password": "password1"})
     assert client.get(link + "/preview").status_code == 404
     assert b"not available" in client.get(link + "/download", follow_redirects=True).data
     assert b"Record not found" in client.post(link + "/delete", follow_redirects=True).data
@@ -591,6 +599,7 @@ def test_templates_are_private_to_each_account(client, user):
     add_template(client)
     client.post("/logout")
     client.post("/signup", data={"name": "Other", "email": "other@example.com", "password": "password1"})
+    client.post("/login", data={"email": "other@example.com", "password": "password1"})
     assert "<option>Insurance policy</option>" not in client.get("/queue").get_data(as_text=True)
     assert '<td class="file">Insurance policy</td>' not in client.get("/settings").get_data(as_text=True)
 
@@ -639,6 +648,7 @@ def test_bulk_cannot_touch_another_accounts_documents(client, user, aws):
     key = next(iter(aws.documents.items))[1]
     client.post("/logout")
     client.post("/signup", data={"name": "Other", "email": "other@example.com", "password": "password1"})
+    client.post("/login", data={"email": "other@example.com", "password": "password1"})
     assert "0 document(s) marked rejected." in client.post("/bulk", data={"action": "reject", "ids": [key]}, follow_redirects=True).get_data(as_text=True)
     assert only_record(aws)["review_status"] == "Auto-accepted"
 

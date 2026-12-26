@@ -7,7 +7,7 @@
   <p class="muted">Your documents and reviews are private to your account.</p>
   <form method="post">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <div class="field"><label>Email<input type="email" name="email" value="{{ request.args.get('email', '') }}" autocomplete="email" required autofocus></label></div>
+    <div class="field"><label>Email<input type="email" name="email" value="{{ prefill_email|default('') }}" autocomplete="email" required autofocus></label></div>
     <div class="field"><label>Password<input type="password" name="password" autocomplete="current-password" required></label></div>
     <button>Log in</button>
   </form>

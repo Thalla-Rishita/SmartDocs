@@ -412,3 +412,16 @@ def test_labels_ending_in_punctuation_match():
     assert extraction._label_text(["Ref #: AB-1"], ["Ref #"]) == "AB-1"
     assert extraction._label_id(["Policy No. PL-7"], ["Policy No."]) == "PL-7"
     assert extraction._label_text(["Totally unrelated: x"], ["Total"]) == ""  # word labels still need a boundary
+
+
+# ------------------------------------------- OCR documents are always verified
+
+@needs_tesseract
+def test_ocr_documents_always_go_to_review_even_when_every_check_passes():
+    from pathlib import Path
+    samples = Path(__file__).resolve().parent.parent / "samples"
+    scanned = extraction.process((samples / "invoice_03.png").read_bytes(), "invoice_03.png")
+    assert scanned["status"] == "Needs review"
+    assert "OCR results must be checked against the original document" in scanned["reasons"]
+    typed = extraction.process((samples / "invoice_01.txt").read_bytes(), "invoice_01.txt")
+    assert typed["status"] == "Auto-accepted" and not typed["reasons"]

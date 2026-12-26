@@ -151,6 +151,7 @@ def client(aws):
 def user(client):
     """A signed-up, logged-in user."""
     client.post("/signup", data={"name": "Tess", "email": "tess@example.com", "password": "password1"})
+    client.post("/login", data={"email": "tess@example.com", "password": "password1"})  # sign-up does not log in
     return {"email": "tess@example.com", "password": "password1"}
 
 

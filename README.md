@@ -18,6 +18,7 @@
 ## Contents
 
 - [Overview](#overview)
+- [Demo video](#demo-video)
 - [Screenshots](#screenshots)
 - [How it works](#how-it-works)
 - [Architecture](#architecture)
@@ -43,12 +44,20 @@ It uses four AWS services: **EC2** runs the app, **S3** keeps the original files
 - Batch upload of PDFs, scans, Word, Excel, CSV and text files, validated by content
 - Local Tesseract OCR that retries blurred, sideways and upside-down scans
 - Per-field confidence, line items, and checks such as subtotal + tax = total
-- A confidence gate with a threshold each reviewer can set
+- A confidence gate with a threshold each reviewer can set; scanned (OCR-read) documents always go to a person
 - Vendor memory and duplicate detection
 - Custom templates for your own document types
 - A review workspace with keyboard shortcuts, bulk actions and full history
 - CSV and JSON export
 - Field-level precision and recall measured against labelled samples
+
+## Demo video
+
+A 3-minute walkthrough of the live site: creating an account, uploading an invoice, checking the extracted fields, approving it, and the Overview page.
+
+https://github.com/user-attachments/assets/8b204ee6-b834-40c3-9e42-cc86019cc38e
+
+The same file is in the repository at [`docs/demo/smartdocs-demo.mp4`](docs/demo/smartdocs-demo.mp4) (GitHub does not preview videos on the file page; use *View raw* there to download it).
 
 ## Screenshots
 
@@ -157,7 +166,7 @@ In Settings you can define your own document type: give it a name, optional keyw
 | Line items (description and amount both correct) | 77.8% | 77.8% |
 
 - Document type detected correctly: 13 of 13.
-- Auto-accepted: 12 of 13, none of them with a wrong field. The 13th is a receipt whose date has no label, so the gate asks a person to confirm it.
+- Auto-accepted: 6 of 13, none of them with a wrong field. The six scanned samples go to a person by rule, because OCR-read documents are always verified by hand; the seventh is a receipt whose date has no label, so the gate asks a person to confirm it.
 - The line-item misses are rows where OCR dropped the spaces in the description (`LEDpanel`, `A4x20`); the amounts were read correctly.
 
 **Read these numbers with care.** The samples are synthetic and the rules were developed against them, so a perfect field score here shows the pipeline works end to end, not how it will do on documents it has never seen. Real documents with unfamiliar layouts will score lower, which is what the confidence gate and the review queue are for. Regenerate the samples with `python samples/make_samples.py`.
@@ -244,7 +253,7 @@ SmartDocs/
 ├── samples/            # synthetic labelled documents, their generator and the saved evaluation summary
 ├── tests/              # pytest suite with in-memory AWS stand-ins
 ├── deploy/             # systemd unit and environment file example
-├── docs/screenshots/   # the images in this README
+├── docs/               # README screenshots and the demo video
 ├── templates/          # one template per page
 ├── static/             # style.css (layout), fx.css (paper-and-ink look and motion), app.js, fx.js, theme.js
 └── requirements.txt, requirements-dev.txt

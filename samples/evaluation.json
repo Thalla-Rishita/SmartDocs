@@ -23,7 +23,7 @@
     "precision": 77.8,
     "recall": 77.8
   },
-  "auto_accepted": 12,
+  "auto_accepted": 6,
   "wrongly_accepted": 0,
   "types_detected": 13
 }
